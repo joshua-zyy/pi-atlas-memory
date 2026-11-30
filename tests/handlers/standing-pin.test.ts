@@ -11,6 +11,8 @@ import { registerStandingPinCommand } from "../../src/handlers/standing-pin.js";
 import { StandingInstructions } from "../../src/store/standing-instructions.js";
 import { STANDING_MAX_ENTRIES } from "../../src/constants.js";
 
+import { rmTestDir } from "../helpers/cleanup.js";
+
 let root = "";
 
 beforeEach(async () => {
@@ -18,7 +20,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await fs.rm(root, { recursive: true, force: true });
+  await rmTestDir(root);
 });
 
 function setup() {
@@ -59,7 +61,7 @@ describe("registerStandingPinCommand", () => {
     assert.deepStrictEqual(store.list(), ["never run find / from root"]);
     assert.strictEqual(lastMessage().severity, "info");
     assert.match(lastMessage().message, /Pinned standing instruction 1: never run find \/ from root/);
-    assert.match(lastMessage().message, /injected into every session, in all memory modes/);
+    assert.match(lastMessage().message, /takes effect in new sessions/);
   });
 
   it("lists pinned instructions with their budget when called with no arguments", async () => {

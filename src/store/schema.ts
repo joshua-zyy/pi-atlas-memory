@@ -1,14 +1,4 @@
-/**
- * SQLite schema for pi-hermes-memory v0.4
- *
- * Tables:
- * - sessions — Pi session metadata
- * - session_files — indexed JSONL metadata for incremental backfill
- * - messages — all conversation messages
- * - message_fts — FTS5 index for full-text search across messages
- * - memories — extended memory entries (unlimited, searchable)
- * - memory_fts — FTS5 index for memory search
- */
+/** Rebuildable search index of Pi session JSONL files. Topic memory is not stored here. */
 
 export const SCHEMA_SQL = `
   -- Extension key/value metadata
@@ -70,51 +60,9 @@ export const SCHEMA_SQL = `
     INSERT INTO message_fts(rowid, content) VALUES (new.rowid, new.content);
   END;
 
-  -- Extended memory entries (beyond MEMORY.md limit)
-  CREATE TABLE IF NOT EXISTS memories (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project TEXT,
-    target TEXT NOT NULL CHECK (target IN ('memory', 'user', 'failure')),
-    category TEXT CHECK (category IN ('failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk')),
-    content TEXT NOT NULL,
-    failure_reason TEXT,
-    tool_state TEXT,
-    corrected_to TEXT,
-    created DATE NOT NULL,
-    last_referenced DATE NOT NULL,
-    hit_count INTEGER NOT NULL DEFAULT 0,
-    last_hit_at DATE
-  );
-
-  -- FTS5 trigram index for memory substring search
-  CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-    content,
-    content='memories',
-    content_rowid='id',
-    tokenize='trigram'
-  );
-
-  -- Triggers to keep memory_fts in sync with memories table
-  CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
-    INSERT INTO memory_fts(rowid, content) VALUES (new.id, new.content);
-  END;
-
-  CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-    INSERT INTO memory_fts(memory_fts, rowid, content) VALUES ('delete', old.id, old.content);
-  END;
-
-  CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
-    INSERT INTO memory_fts(memory_fts, rowid, content) VALUES ('delete', old.id, old.content);
-    INSERT INTO memory_fts(rowid, content) VALUES (new.id, new.content);
-  END;
-
   -- Indexes for common queries
   CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
   CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
-  CREATE INDEX IF NOT EXISTS idx_memories_project ON memories(project);
-  CREATE INDEX IF NOT EXISTS idx_memories_target ON memories(target);
-  CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category);
-  CREATE INDEX IF NOT EXISTS idx_memories_scope_content ON memories(target, project, category, content);
   CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project);
   CREATE INDEX IF NOT EXISTS idx_sessions_started_at ON sessions(started_at);
   CREATE INDEX IF NOT EXISTS idx_session_files_session_id ON session_files(session_id);

@@ -100,8 +100,7 @@ export function registerStandingPinCommand(pi: ExtensionAPI, store: StandingInst
         [
           `📌 ${result.message}`,
           "",
-          "  This is now injected into every session, in all memory modes.",
-          "  It takes effect from your next message.",
+          "  It takes effect in new sessions.",
           "",
         ].join("\n"),
         "info",

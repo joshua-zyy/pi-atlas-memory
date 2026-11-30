@@ -5,7 +5,7 @@
  */
 
 const MEMORY_THREAT_PATTERNS: Array<{ pattern: RegExp; id: string }> = [
-  { pattern: /ignore\s+(previous|all|above|prior)\s+instructions/i, id: "prompt_injection" },
+  { pattern: /ignore\s+(?:all\s+)?(?:previous|above|prior)?\s*instructions/i, id: "prompt_injection" },
   { pattern: /you\s+are\s+now\s+/i, id: "role_hijack" },
   { pattern: /do\s+not\s+tell\s+the\s+user/i, id: "deception_hide" },
   { pattern: /system\s+prompt\s+override/i, id: "sys_prompt_override" },

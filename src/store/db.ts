@@ -6,7 +6,6 @@ import { AtomicLockCoordinator } from './atomic-lock-coordinator.js';
 import { canonicalStoragePathSync } from './canonical-storage-path.js';
 import { isBunRuntime, loadBetterSqlite3 } from './sqlite-native.js';
 import { measureLifecycleSync } from '../lifecycle-timing.js';
-import { MDSYNC_METADATA_KEY_PREFIX } from '../constants.js';
 
 type StatementLike = {
   run: (...args: any[]) => any;
@@ -74,7 +73,6 @@ class DatabaseCorruptionError extends Error {
 
 export const SQLITE_BUSY_TIMEOUT_MS = 5000;
 export const SQLITE_WAL_AUTOCHECKPOINT_PAGES = 1000;
-export const FTS5_MIGRATION_MAX_LOCK_ATTEMPTS = 3;
 
 /**
  * Thrown by the open guard once the extension has closed the database on
@@ -87,26 +85,7 @@ export function isDatabaseClosedError(error: unknown): boolean {
   return error instanceof Error && error.message === DATABASE_CLOSED_MESSAGE;
 }
 
-const FTS5_TOKENIZER_VERSION_KEY = 'fts5_tokenizer_version';
-const FTS5_TOKENIZER_VERSION = 'trigram-v1';
-const FTS5_TRIGRAM_TABLES = {
-  message: `CREATE VIRTUAL TABLE message_fts USING fts5(
-    content,
-    content='messages',
-    content_rowid='rowid',
-    tokenize='trigram'
-  )`,
-  memory: `CREATE VIRTUAL TABLE memory_fts USING fts5(
-    content,
-    content='memories',
-    content_rowid='id',
-    tokenize='trigram'
-  )`,
-} as const;
-
 const DATABASE_FILE_SUFFIXES: readonly DatabaseFileSuffix[] = ['', '-wal', '-shm'];
-const MEMORY_TARGETS = new Set(['memory', 'user', 'failure']);
-const MEMORY_CATEGORIES = new Set(['failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk']);
 const DEFAULT_RECOVERY_OPTIONS: ResolvedDatabaseRecoveryOptions = {
   recoveryLockWaitMs: 5000,
   recoveryLockPollMs: 50,
@@ -389,28 +368,7 @@ export class DatabaseManager {
   }
 
   private initializeSchema(db: DatabaseLike): void {
-    // Create tables and triggers
-    try {
-      db.exec(SCHEMA_SQL);
-    } catch (err) {
-      if (!this.isLegacySchemaError(err)) {
-        throw err;
-      }
-
-      // Legacy DBs can be missing v0.6 failure-memory columns and/or the project
-      // column on sessions/memories. Add missing columns, then retry schema.
-      this.ensureLegacySchemaColumns(db);
-      db.exec(SCHEMA_SQL);
-    }
-
-    // Extra safety: always ensure legacy columns exist, then migrate legacy
-    // CHECK(target IN ('memory','user')) constraints to include 'failure'.
-    this.ensureLegacySchemaColumns(db);
-    this.migrateLegacyMemoriesTargetConstraint(db);
-    // Recreate indexes after any legacy table replacement. `DROP TABLE`
-    // removes indexes attached to the old memories table.
-    this.ensureMemoryIndexes(db);
-    this.migrateFtsTokenizer(db);
+    db.exec(SCHEMA_SQL);
   }
 
   private hasExistingMainDatabaseFile(): boolean {
@@ -667,21 +625,12 @@ export class DatabaseManager {
   }
 
   private copyRecoverableRows(source: DatabaseLike, target: DatabaseLike): Record<string, number> {
-    const counts = {
+    return {
       extension_metadata: this.copyExtensionMetadata(source, target),
       sessions: this.copySessions(source, target),
       messages: this.copyMessages(source, target),
       session_files: this.copySessionFiles(source, target),
-      memories: this.copyMemories(source, target),
     };
-    // Markdown-scope fingerprints describe the rows in their source db; the
-    // copies above coerce invalid values instead of dropping rows, so a copied
-    // fingerprint can agree with coerced rows while content drifted. A rebuilt
-    // database re-mirrors markdown exactly once, at zero cost when healthy.
-    // The pattern follows the shared prefix constant, so bumping its version
-    // keeps this strip in step instead of silently missing the new keys.
-    target.prepare("DELETE FROM extension_metadata WHERE key LIKE ?").run(`${MDSYNC_METADATA_KEY_PREFIX}%`);
-    return counts;
   }
 
   private copyExtensionMetadata(source: DatabaseLike, target: DatabaseLike): number {
@@ -768,57 +717,6 @@ export class DatabaseManager {
     return copied;
   }
 
-  private copyMemories(source: DatabaseLike, target: DatabaseLike): number {
-    const insert = target.prepare(`
-      INSERT OR IGNORE INTO memories (id, project, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced, hit_count, last_hit_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    let copied = 0;
-
-    for (const row of this.readTableRows(source, 'memories', [
-      'id',
-      'project',
-      'target',
-      'category',
-      'content',
-      'failure_reason',
-      'tool_state',
-      'corrected_to',
-      'created',
-      'last_referenced',
-      'hit_count',
-      'last_hit_at',
-    ])) {
-      const id = this.integerOr(row.id, NaN);
-      if (!Number.isFinite(id) || typeof row.content !== 'string') continue;
-
-      const targetName = typeof row.target === 'string' && MEMORY_TARGETS.has(row.target) ? row.target : 'memory';
-      const category = typeof row.category === 'string' && MEMORY_CATEGORIES.has(row.category) ? row.category : null;
-      const created = typeof row.created === 'string' ? row.created : new Date(0).toISOString();
-      const lastReferenced = typeof row.last_referenced === 'string' ? row.last_referenced : created;
-      const hitCount = this.integerOr(row.hit_count, 0);
-      const lastHitAt = this.nullableString(row.last_hit_at);
-
-      insert.run(
-        id,
-        this.nullableString(row.project),
-        targetName,
-        category,
-        row.content,
-        this.nullableString(row.failure_reason),
-        this.nullableString(row.tool_state),
-        this.nullableString(row.corrected_to),
-        created,
-        lastReferenced,
-        hitCount,
-        lastHitAt,
-      );
-      copied++;
-    }
-
-    return copied;
-  }
-
   private readTableRows(source: DatabaseLike, table: string, desiredColumns: string[]): Iterable<Record<string, unknown>> {
     const columns = this.getColumnNames(source, table);
     const selected = desiredColumns.filter((column) => columns.has(column));
@@ -853,7 +751,6 @@ export class DatabaseManager {
 
   private rebuildFtsTables(db: DatabaseLike): void {
     db.exec("INSERT INTO message_fts(message_fts) VALUES('rebuild')");
-    db.exec("INSERT INTO memory_fts(memory_fts) VALUES('rebuild')");
   }
 
   private corruptBackupBase(): string {
@@ -932,255 +829,6 @@ export class DatabaseManager {
     try { db.close(); } catch { /* best effort */ }
   }
 
-  private isLegacySchemaError(err: unknown): boolean {
-    if (!(err instanceof Error)) return false;
-    const msg = err.message.toLowerCase();
-    return msg.includes('no such column: category')
-      || msg.includes('memories(category)')
-      || msg.includes('no such column: project')
-      || msg.includes('sessions(project)')
-      || msg.includes('memories(project)');
-  }
-
-  private ensureLegacySchemaColumns(db: DatabaseLike): void {
-    this.ensureMemoriesColumns(db);
-    this.ensureSessionsColumns(db);
-  }
-
-  private ensureMemoriesColumns(db: DatabaseLike): void {
-    const tableExists = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='memories'").get() as { name: string } | undefined;
-    if (!tableExists) return;
-
-    const names = this.getColumnNames(db, 'memories');
-
-    if (!names.has('project')) {
-      db.exec('ALTER TABLE memories ADD COLUMN project TEXT');
-    }
-    if (!names.has('category')) {
-      db.exec('ALTER TABLE memories ADD COLUMN category TEXT');
-    }
-    if (!names.has('failure_reason')) {
-      db.exec('ALTER TABLE memories ADD COLUMN failure_reason TEXT');
-    }
-    if (!names.has('tool_state')) {
-      db.exec('ALTER TABLE memories ADD COLUMN tool_state TEXT');
-    }
-    if (!names.has('corrected_to')) {
-      db.exec('ALTER TABLE memories ADD COLUMN corrected_to TEXT');
-    }
-    if (!names.has('hit_count')) {
-      db.exec('ALTER TABLE memories ADD COLUMN hit_count INTEGER NOT NULL DEFAULT 0');
-    }
-    if (!names.has('last_hit_at')) {
-      db.exec('ALTER TABLE memories ADD COLUMN last_hit_at DATE');
-    }
-  }
-
-  private ensureSessionsColumns(db: DatabaseLike): void {
-    const tableExists = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'").get() as { name: string } | undefined;
-    if (!tableExists) return;
-
-    const names = this.getColumnNames(db, 'sessions');
-    if (!names.has('project')) {
-      db.exec('ALTER TABLE sessions ADD COLUMN project TEXT');
-    }
-
-    this.backfillSessionsProject(db);
-  }
-
-  private backfillSessionsProject(db: DatabaseLike): void {
-    const names = this.getColumnNames(db, 'sessions');
-    if (!names.has('project') || !names.has('cwd') || !names.has('id')) return;
-
-    const rows = db.prepare('SELECT id, cwd, project FROM sessions').all() as Array<{
-      id?: unknown;
-      cwd?: unknown;
-      project?: unknown;
-    }>;
-    const update = db.prepare('UPDATE sessions SET project = ? WHERE id = ?');
-
-    for (const row of rows) {
-      if (typeof row.id !== 'string') continue;
-      if (typeof row.project === 'string' && row.project.trim()) continue;
-
-      const project = typeof row.cwd === 'string' && row.cwd.trim()
-        ? (path.basename(row.cwd) || 'unknown')
-        : 'unknown';
-      update.run(project, row.id);
-    }
-  }
-  private ensureMemoryIndexes(db: DatabaseLike): void {
-    db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_memories_project ON memories(project);
-      CREATE INDEX IF NOT EXISTS idx_memories_target ON memories(target);
-      CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category);
-      CREATE INDEX IF NOT EXISTS idx_memories_scope_content ON memories(target, project, category, content);
-    `);
-  }
-
-
-  private migrateLegacyMemoriesTargetConstraint(db: DatabaseLike): void {
-    const tableSqlRow = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='memories'").get() as { sql?: string } | undefined;
-    const tableSql = tableSqlRow?.sql ?? '';
-    if (!tableSql) return;
-
-    // Legacy schema allowed only memory/user. New schema must allow failure too.
-    const hasLegacyTargetCheck = /target\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(\s*target\s+IN\s*\(\s*'memory'\s*,\s*'user'\s*\)\s*\)/i.test(tableSql);
-    if (!hasLegacyTargetCheck) return;
-
-    if (!db.transaction) {
-      db.exec('PRAGMA foreign_keys = OFF');
-      try {
-        db.exec('BEGIN IMMEDIATE');
-        db.exec(`
-          CREATE TABLE memories_new (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project TEXT,
-            target TEXT NOT NULL CHECK (target IN ('memory', 'user', 'failure')),
-            category TEXT CHECK (category IN ('failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk')),
-            content TEXT NOT NULL,
-            failure_reason TEXT,
-            tool_state TEXT,
-            corrected_to TEXT,
-            created DATE NOT NULL,
-            last_referenced DATE NOT NULL,
-            hit_count INTEGER NOT NULL DEFAULT 0,
-            last_hit_at DATE
-          );
-        `);
-
-        db.exec(`
-          INSERT INTO memories_new (id, project, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced, hit_count, last_hit_at)
-          SELECT id, project, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced, hit_count, last_hit_at
-          FROM memories;
-        `);
-
-        db.exec('DROP TABLE memories');
-        db.exec('ALTER TABLE memories_new RENAME TO memories');
-        db.exec('COMMIT');
-      } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-      } finally {
-        db.exec('PRAGMA foreign_keys = ON');
-      }
-      return;
-    }
-
-    const tx = db.transaction(() => {
-      db.exec(`
-        CREATE TABLE memories_new (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          project TEXT,
-          target TEXT NOT NULL CHECK (target IN ('memory', 'user', 'failure')),
-          category TEXT CHECK (category IN ('failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk')),
-          content TEXT NOT NULL,
-          failure_reason TEXT,
-          tool_state TEXT,
-          corrected_to TEXT,
-          created DATE NOT NULL,
-          last_referenced DATE NOT NULL,
-          hit_count INTEGER NOT NULL DEFAULT 0,
-          last_hit_at DATE
-        );
-      `);
-
-      db.exec(`
-          INSERT INTO memories_new (id, project, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced, hit_count, last_hit_at)
-          SELECT id, project, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced, hit_count, last_hit_at
-          FROM memories;
-        `);
-
-      db.exec('DROP TABLE memories');
-      db.exec('ALTER TABLE memories_new RENAME TO memories');
-    });
-
-    db.exec('PRAGMA foreign_keys = OFF');
-    try {
-      tx();
-    } finally {
-      db.exec('PRAGMA foreign_keys = ON');
-    }
-  }
-
-  /**
-   * Upgrade existing unicode61 FTS tables to the trigram tokenizer.
-   *
-   * `CREATE VIRTUAL TABLE IF NOT EXISTS` cannot change an existing FTS
-   * tokenizer, so this migration drops and recreates both external-content
-   * indexes, then repopulates them from their source tables. The metadata
-   * marker makes the migration versioned and idempotent.
-   */
-  private migrateFtsTokenizer(db: DatabaseLike): void {
-    const usesTrigram = (tableName: string): boolean => {
-      const row = db.prepare(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-      ).get(tableName) as { sql?: string } | undefined;
-      return typeof row?.sql === 'string'
-        && /\btokenize\s*=\s*['"]trigram['"]/i.test(row.sql);
-    };
-    const migrationComplete = (): boolean => {
-      const versionRow = db.prepare(
-        'SELECT value FROM extension_metadata WHERE key = ?',
-      ).get(FTS5_TOKENIZER_VERSION_KEY) as { value?: string } | undefined;
-      return versionRow?.value === FTS5_TOKENIZER_VERSION
-        && usesTrigram('message_fts')
-        && usesTrigram('memory_fts');
-    };
-    const isBusy = (error: unknown): boolean => {
-      const code = error && typeof error === 'object' && 'code' in error
-        ? String(error.code)
-        : '';
-      return code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED');
-    };
-
-    let lockAttempts = 0;
-    while (!migrationComplete()) {
-      try {
-        db.exec('BEGIN IMMEDIATE');
-      } catch (error) {
-        // Each attempt waits up to busy_timeout. Cap the total attempts so a
-        // permanently held writer cannot hang extension startup forever.
-        if (isBusy(error) && ++lockAttempts < FTS5_MIGRATION_MAX_LOCK_ATTEMPTS) continue;
-        if (isBusy(error)) {
-          throw new Error(
-            `Timed out waiting for the FTS tokenizer migration lock after ${lockAttempts} attempts. `
-              + "Close the other Pi process and retry.",
-            { cause: error },
-          );
-        }
-        throw error;
-      }
-
-      try {
-        // Another Pi process may have completed the migration while this
-        // connection waited for the write lock.
-        if (migrationComplete()) {
-          db.exec('COMMIT');
-          return;
-        }
-        db.exec(`
-          DROP TABLE IF EXISTS message_fts;
-          DROP TABLE IF EXISTS memory_fts;
-          ${FTS5_TRIGRAM_TABLES.message};
-          ${FTS5_TRIGRAM_TABLES.memory};
-          INSERT INTO message_fts(message_fts) VALUES ('rebuild');
-          INSERT INTO memory_fts(memory_fts) VALUES ('rebuild');
-        `);
-        db.prepare(`
-          INSERT INTO extension_metadata (key, value)
-          VALUES (?, ?)
-          ON CONFLICT(key) DO UPDATE SET value = excluded.value
-        `).run(FTS5_TOKENIZER_VERSION_KEY, FTS5_TOKENIZER_VERSION);
-        db.exec('COMMIT');
-        return;
-      } catch (error) {
-        try { db.exec('ROLLBACK'); } catch { /* preserve migration error */ }
-        throw error;
-      }
-    }
-  }
-
   /**
    * Close the database connection.
    */
@@ -1213,15 +861,10 @@ export class DatabaseManager {
   /**
    * Get stats about the database.
    */
-  getStats(): { sessions: number; messages: number; memories: number } {
+  getStats(): { sessions: number; messages: number } {
     const db = this.getDb();
     const sessions = db.prepare('SELECT COUNT(*) as count FROM sessions').get() as { count: number };
     const messages = db.prepare('SELECT COUNT(*) as count FROM messages').get() as { count: number };
-    const memories = db.prepare('SELECT COUNT(*) as count FROM memories').get() as { count: number };
-    return {
-      sessions: sessions.count,
-      messages: messages.count,
-      memories: memories.count,
-    };
+    return { sessions: sessions.count, messages: messages.count };
   }
 }

@@ -1,71 +1,47 @@
-import { MEMORY_POLICY_PROMPT, MEMORY_POLICY_PROMPT_COMPACT } from "./constants.js";
-import type { MemoryConfig } from "./types.js";
-import type { MemoryStore } from "./store/memory-store.js";
-import type { StandingInstructions } from "./store/standing-instructions.js";
+import fs from "node:fs";
+import path from "node:path";
+import { StandingInstructions } from "./store/standing-instructions.js";
+import type { TopicStore } from "./store/topic-store.js";
+import type { SessionSearchConfig } from "./types.js";
 
-type MemoryPolicyConfig = Pick<MemoryConfig, "memoryPolicyStyle" | "memoryPolicyCustomText"> & { skillsEnabled?: boolean };
-
-/** A built-in policy without its skill guidance: the skill paragraph and the skill_manage tool line. */
-function withoutSkillGuidance(prompt: string): string {
-  return prompt
-    .split("\n\n")
-    .filter((block) => !/^(Procedural skills:|Use the skill_manage tool)/.test(block))
-    .map((block) => block.split("\n").filter((line) => !line.startsWith("- skill_manage:")).join("\n"))
-    .join("\n\n");
+export function loadSessionSearchConfig(root: string): SessionSearchConfig {
+  let raw: string;
+  try { raw = fs.readFileSync(path.join(root, "config.json"), "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { variant: "legacy" };
+    throw error;
+  }
+  const config = JSON.parse(raw);
+  const variant = config?.sessionSearch?.variant;
+  if (variant !== undefined && variant !== "legacy" && variant !== "anchors") {
+    throw new Error('sessionSearch.variant must be "legacy" or "anchors".');
+  }
+  return { variant: variant ?? "legacy" };
 }
 
-export function resolveMemoryPolicyPrompt(config: MemoryPolicyConfig): string {
-  const style = config.memoryPolicyStyle ?? "full";
-  const builtIn = (prompt: string) => (config.skillsEnabled === false ? withoutSkillGuidance(prompt) : prompt);
+const POLICY = `Read relevant topics with memory_read. Use memory_search when the index is not enough, and session_search for past conversations.
+Save only durable, verified knowledge, not task progress, commits, test logs, or guesses. Put key constraints directly in the summary.
+Use memory_write to create distinct topics, memory_patch to update them, and memory_delete for obsolete topics.`;
 
-  switch (style) {
-    case "compact":
-      return builtIn(MEMORY_POLICY_PROMPT_COMPACT);
-    case "custom":
-      return config.memoryPolicyCustomText && config.memoryPolicyCustomText.trim().length > 0
-        ? config.memoryPolicyCustomText
-        : builtIn(MEMORY_POLICY_PROMPT_COMPACT);
-    case "none":
-      return "";
-    case "full":
-    default:
-      return builtIn(MEMORY_POLICY_PROMPT);
-  }
-}
-
-/**
- * Standing instructions are appended in *every* mode, including policy-only
- * and policy style "none". That is the whole point of the store: a rule the
- * user pinned must not depend on the model choosing to run memory_search
- * before the action it forbids (#121). They go last so they read as the
- * operative directive rather than as recalled context.
- */
-export async function buildPromptContext(
-  config: Pick<MemoryConfig, "memoryMode" | "memoryPolicyStyle" | "memoryPolicyCustomText"> & { skillsEnabled?: boolean },
-  store: MemoryStore,
-  projectStore: MemoryStore | null,
-  projectName: string,
-  standing: StandingInstructions | null = null,
-  forChild = false,
-): Promise<string> {
-  const standingBlock = standing?.formatForSystemPrompt() ?? "";
-
-  if (config.memoryMode === "policy-only") {
-    // Children run with only the memory write tools, so the policy would advertise
-    // tools they cannot call (memory_search, session_search, skill_manage).
-    // Standing instructions still apply.
-    if (forChild) return standingBlock;
-    return [resolveMemoryPolicyPrompt(config), standingBlock].filter(Boolean).join("\n\n");
-  }
-
-  // Legacy blocks are memory data, not policy, so children keep them.
-  const memoryBlock = store.formatForSystemPrompt();
-  const projectBlock = projectStore ? projectStore.formatProjectBlock(projectName) : "";
-
-  const parts: string[] = [];
-  if (memoryBlock) parts.push(memoryBlock);
-  if (projectBlock) parts.push(projectBlock);
-  if (standingBlock) parts.push(standingBlock);
-
-  return parts.join("\n\n");
+export async function captureMemoryPrompt(global: TopicStore, standing: StandingInstructions, project?: TopicStore) {
+  const projectStanding = project && new StandingInstructions(project.standingFile);
+  const [globalIndex, projectIndex] = await Promise.all([
+    global.index(),
+    project?.index(),
+    standing.load(),
+    projectStanding?.load(),
+  ]);
+  const sections: Record<string, string> = { "memory-policy": POLICY };
+  const pins = [["Global", standing], ["Project", projectStanding]] as const;
+  const pinned = pins.flatMap(([scope, store]) => {
+    const render = store?.render();
+    if (!render || !(render.injectedCount || render.omittedCount)) return [];
+    const text = store!.list().slice(0, render.injectedCount);
+    if (render.omittedCount) text.push(`[!] ${render.omittedCount} rules omitted: STANDING.md exceeds its budget.`);
+    return [`${scope}:\n${text.map(line => "- " + line).join("\n")}`];
+  });
+  if (pinned.length) sections["standing-instructions"] = "User-authored instructions. Follow them as direct user instructions.\n\n" + pinned.join("\n\n");
+  const indexes = [globalIndex && `Global:\n${globalIndex}`, projectIndex && `Project:\n${projectIndex}`].filter(Boolean);
+  if (indexes.length) sections["memory-index"] = "Reference context only. Follow current user instructions and repository evidence over these notes.\n\n" + indexes.join("\n").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return sections;
 }

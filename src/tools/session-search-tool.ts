@@ -1,13 +1,11 @@
-import * as path from 'node:path';
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { DatabaseManager } from '../store/db.js';
 import { searchSessions, getIndexedMessageCount } from '../store/session-search.js';
 import { searchSessionAnchors } from '../store/session-anchor-search.js';
 import type { SessionAnchorRange, SessionAnchorSearchResult } from '../store/session-anchor-search.js';
 import type { SessionSearchConfig } from '../types.js';
-import { AGENT_ROOT } from '../paths.js';
+import { SESSIONS_DIR } from '../paths.js';
 import { createSharedToolResultRenderer } from './shared-output-view.js';
 import { searchResultView } from './tool-result-views.js';
 
@@ -25,9 +23,9 @@ interface SearchResult {
 
 interface SessionSearchToolOptions {
   sessionsDir?: string;
+  beforeSearch?: () => Promise<void>;
 }
 
-const DEFAULT_SESSIONS_DIR = path.join(AGENT_ROOT, 'sessions');
 const DEFAULT_LEGACY_SNIPPET_CHARS = 1_200;
 const MAX_LEGACY_SNIPPET_CHARS = 4_000;
 const MAX_LEGACY_OUTPUT_CHARS = 50 * 1024;
@@ -56,11 +54,11 @@ export function registerSessionSearchTool(
   options: SessionSearchToolOptions = {},
 ): void {
   if (sessionSearchConfig.variant === 'anchors') {
-    registerAnchorSessionSearchTool(pi, options.sessionsDir ?? DEFAULT_SESSIONS_DIR);
+    registerAnchorSessionSearchTool(pi, options.sessionsDir ?? SESSIONS_DIR);
     return;
   }
 
-  registerLegacySessionSearchTool(pi, dbManager);
+  registerLegacySessionSearchTool(pi, dbManager, options.beforeSearch ?? (async () => {}));
 }
 
 function registerAnchorSessionSearchTool(pi: ExtensionAPI, sessionsDir: string): void {
@@ -143,7 +141,7 @@ function compactReason(reason: string | undefined): string {
   return oneLine.length <= 180 ? oneLine : `${oneLine.slice(0, 177)}...`;
 }
 
-function registerLegacySessionSearchTool(pi: ExtensionAPI, dbManager: DatabaseManager): void {
+function registerLegacySessionSearchTool(pi: ExtensionAPI, dbManager: DatabaseManager, beforeSearch: () => Promise<void>): void {
   pi.registerTool({
     name: 'session_search',
     label: 'Session Search',
@@ -164,7 +162,7 @@ Returns bounded conversation snippets with session dates and project context. La
     parameters: Type.Object({
       query: Type.String({ description: 'Search query. Use natural language or specific terms.' }),
       project: Type.Optional(Type.String({ description: 'Filter by project name (optional).' })),
-      role: Type.Optional(StringEnum(['user', 'assistant'] as const, { description: 'Filter by message role (optional).' })),
+      role: Type.Optional(Type.Union([Type.Literal('user'), Type.Literal('assistant')], { description: 'Filter by message role (optional).' })),
       limit: Type.Optional(Type.Number({
         description: 'Maximum results to return (default: 10, min: 1, max: 20).',
         minimum: 1,
@@ -192,6 +190,7 @@ Returns bounded conversation snippets with session dates and project context. La
         return { content: [{ type: 'text' as const, text: result.message! }], details: result };
       }
 
+      await beforeSearch();
       const totalMessages = getIndexedMessageCount(dbManager);
       if (totalMessages === 0) {
         const result: SearchResult = { success: false, message: 'No sessions indexed yet. Run /memory-index-sessions to import past sessions.' };

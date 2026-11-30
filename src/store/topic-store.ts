@@ -1,0 +1,196 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { scanContent } from "./content-scanner.js";
+import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
+
+const SLUG = /^(?=.{1,80}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
+const HEADER = /^---\r?\nsummary: (.*?)\r?\nupdated: (\d{4}-\d{2}-\d{2})\r?\n---\r?\n/;
+
+interface Topic { slug: string; summary: string; updated: string; content: string; raw: string }
+
+function topicSlug(input: string): string {
+  const slug = input.trim().toLowerCase().replace(/\.md$/, "").replace(/[ _]+/g, "-");
+  if (!SLUG.test(slug) || RESERVED.test(slug)) throw new Error("Use an ASCII kebab-case topic name, for example build-and-ci.");
+  return slug;
+}
+
+function checkSummary(summary: string): string {
+  if (!summary.trim() || summary.length > 120 || /[\r\n\u2028\u2029]/.test(summary)) {
+    throw new Error("Summary must be a nonempty line of at most 120 characters.");
+  }
+  const blocked = scanContent(summary);
+  if (blocked) throw new Error(blocked);
+  return summary.trim();
+}
+
+async function optionalFile(file: string): Promise<string | undefined> {
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile()) throw new Error(`Not a regular memory file: ${file}`);
+    return await fs.readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+async function atomicWrite(file: string, text: string): Promise<void> {
+  const dir = await fs.mkdtemp(path.join(path.dirname(file), ".tmp-topic-"));
+  const temp = path.join(dir, "write.tmp");
+  try {
+    await fs.writeFile(temp, text, "utf8");
+    await fs.rename(temp, file);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+function formatIndex(topics: Topic[]): string {
+  const lines = ["# Memory Index", ""];
+  let chars = lines.join("\n").length + 1;
+  const sorted = topics.slice().sort((a, b) => b.updated.localeCompare(a.updated) || a.slug.localeCompare(b.slug));
+  for (const [i, topic] of sorted.entries()) {
+    const line = `- \`${topic.slug}.md\`: ${topic.summary}`;
+    const omitted = `… ${sorted.length - i} more topics omitted; use memory_search.`;
+    if (lines.length + 2 > 100 || chars + line.length + omitted.length + 2 > 3000) {
+      lines.push(omitted);
+      break;
+    }
+    lines.push(line);
+    chars += line.length + 1;
+  }
+  return lines.join("\n") + "\n";
+}
+
+export function searchTerms(query: string): string[] {
+  const terms = [...new Set(query.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean))];
+  if (!terms.length) throw new Error("Query is required.");
+  return terms;
+}
+
+export class TopicStore {
+  readonly standingFile: string;
+  private readonly indexFile: string;
+  private readonly topicsDir: string;
+
+  constructor(dir: string) {
+    this.standingFile = path.join(dir, "STANDING.md");
+    this.indexFile = path.join(dir, "MEMORY.md");
+    this.topicsDir = path.join(dir, "topics");
+  }
+
+  private file(slug: string): string { return path.join(this.topicsDir, slug + ".md"); }
+
+  private async slugs(): Promise<string[]> {
+    try {
+      const entries = await fs.readdir(this.topicsDir, { withFileTypes: true });
+      return entries.filter(e => e.isFile() && e.name.endsWith(".md"))
+        .map(e => e.name.slice(0, -3)).filter(s => SLUG.test(s) && !RESERVED.test(s)).sort();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return [];
+    }
+  }
+
+  private async load(slug: string): Promise<Topic | undefined> {
+    const raw = await optionalFile(this.file(slug));
+    if (raw === undefined) return;
+    const header = HEADER.exec(raw);
+    if (!header) throw new Error(`Invalid topic header in ${slug}.md`);
+    const summary = header[1].startsWith('"') ? JSON.parse(header[1]) : header[1];
+    if (typeof summary !== "string") throw new Error(`Invalid summary in ${slug}.md`);
+    return { slug, summary: checkSummary(summary), updated: header[2], content: raw.slice(header[0].length), raw };
+  }
+
+  private async topics(): Promise<Topic[]> {
+    return (await Promise.all((await this.slugs()).map(slug => this.load(slug)))).filter(topic => topic !== undefined);
+  }
+
+  async index(): Promise<string> {
+    const topics = await this.topics();
+    const saved = await optionalFile(this.indexFile);
+    if (!topics.length && saved === undefined) return "";
+    const current = formatIndex(topics);
+    if (current === saved) return topics.length ? current : "";
+    // The generated mirror can lag after manual edits or an interrupted write.
+    return withMarkdownMutationLock(this.indexFile, async () => {
+      const latest = await this.topics();
+      const index = formatIndex(latest);
+      await atomicWrite(this.indexFile, index);
+      return latest.length ? index : "";
+    });
+  }
+
+  async read(input: string): Promise<string> {
+    const slug = topicSlug(input);
+    const topic = await this.load(slug);
+    if (topic) return topic.raw;
+    const slugs = await this.slugs();
+    throw new Error(`Topic "${slug}" not found. Available: ${slugs.join(", ") || "(none)"}.`);
+  }
+
+  private async mutate(fn: () => Promise<void>): Promise<void> {
+    await fs.mkdir(this.topicsDir, { recursive: true });
+    await withMarkdownMutationLock(this.indexFile, async () => {
+      await fn();
+      await atomicWrite(this.indexFile, formatIndex(await this.topics()));
+    });
+  }
+
+  private async save(slug: string, summary: string, content: string): Promise<void> {
+    if (!content.trim()) throw new Error("Content cannot be empty; use memory_delete instead.");
+    const normalized = checkSummary(summary);
+    const blocked = scanContent(content);
+    if (blocked) throw new Error(blocked);
+    await atomicWrite(this.file(slug), `---\nsummary: ${JSON.stringify(normalized)}\nupdated: ${new Date().toISOString().slice(0, 10)}\n---\n${content}`);
+  }
+
+  async create(input: string, summary: string, content: string): Promise<string> {
+    const slug = topicSlug(input);
+    await this.mutate(async () => {
+      if (await optionalFile(this.file(slug)) !== undefined) throw new Error("Topic already exists; use memory_read and memory_patch.");
+      const count = (await this.slugs()).length;
+      if (count >= 30) throw new Error("Scope has 30 topics. Update or remove an existing topic first.");
+      if (content.length > 4000) throw new Error("Keep topic content at or below 4,000 characters.");
+      await this.save(slug, summary, content);
+    });
+    return slug;
+  }
+
+  async patch(input: string, oldText: string, newText: string, summary?: string): Promise<string> {
+    const slug = topicSlug(input);
+    if (!oldText) throw new Error("old_text is required.");
+    await this.mutate(async () => {
+      const topic = await this.load(slug);
+      if (!topic) throw new Error("Topic not found; use memory_read to list topics.");
+      const at = topic.content.indexOf(oldText);
+      if (at < 0) throw new Error("old_text did not match; read the current topic and retry.");
+      if (topic.content.indexOf(oldText, at + 1) >= 0) throw new Error("old_text matched more than once; provide more context.");
+      const content = topic.content.slice(0, at) + newText + topic.content.slice(at + oldText.length);
+      if (content.length > 4000 && content.length > topic.content.length) throw new Error("Keep topic content at or below 4,000 characters.");
+      await this.save(slug, summary ?? topic.summary, content);
+    });
+    return slug;
+  }
+
+  async delete(input: string): Promise<string> {
+    const slug = topicSlug(input);
+    await this.mutate(() => fs.unlink(this.file(slug)));
+    return slug;
+  }
+
+  async search(terms: string[]) {
+    const matches = [];
+    for (const { slug, summary, updated, content } of await this.topics()) {
+      const normalized = [slug, summary, content].map(s => s.normalize("NFKC").toLowerCase());
+      const weights = [6, 5, 2];
+      const scores = terms.map(term => normalized.reduce((n, field, i) => n + (field.includes(term) ? weights[i] : 0), 0));
+      const coverage = scores.filter(Boolean).length;
+      if (!coverage) continue;
+      const body = normalized[2];
+      const at = Math.max(0, Math.min(...terms.map(t => body.indexOf(t)).filter(i => i >= 0), content.length) - 40);
+      matches.push({ slug, summary, updated, snippet: content.slice(at, at + 200).trim(), score: coverage * 20 + scores.reduce((a,b) => a+b, 0) });
+    }
+    return matches;
+  }
+}

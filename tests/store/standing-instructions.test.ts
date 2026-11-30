@@ -10,6 +10,8 @@ import * as path from "node:path";
 import { StandingInstructions } from "../../src/store/standing-instructions.js";
 import { STANDING_MAX_CHARS, STANDING_MAX_ENTRIES } from "../../src/constants.js";
 
+import { rmTestDir } from "../helpers/cleanup.js";
+
 let root = "";
 let filePath = "";
 
@@ -19,7 +21,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await fs.rm(root, { recursive: true, force: true });
+  await rmTestDir(root);
 });
 
 async function loadedStore(contents?: string): Promise<StandingInstructions> {
