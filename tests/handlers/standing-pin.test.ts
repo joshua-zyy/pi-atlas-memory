@@ -31,14 +31,16 @@ function setup() {
   } as any;
 
   const store = new StandingInstructions(path.join(root, "STANDING.md"));
-  registerStandingPinCommand(mockPi, store);
+  const project = new StandingInstructions(path.join(root, "project", "STANDING.md"));
+  registerStandingPinCommand(mockPi, store, cwd => cwd === root ? project : undefined);
 
   return {
-    store,
+    store, project,
     command: commands[0],
     notifyCalls,
     lastMessage: () => notifyCalls.at(-1)!,
     ctx: {
+      cwd: root,
       ui: {
         notify: (message: string, severity: string) => { notifyCalls.push({ message, severity }); },
       },
@@ -124,6 +126,29 @@ describe("registerStandingPinCommand", () => {
     assert.match(lastMessage().message, /Blocked:/);
   });
 
+  it("pins, lists, removes and clears in the selected project scope only", async () => {
+    const { command, ctx, store, project, lastMessage } = setup();
+    await command.conf.handler("global rule", ctx);
+    await command.conf.handler("--project project rule", ctx);
+    await command.conf.handler("--project list", ctx);
+    assert.match(lastMessage().message, /1\. project rule/);
+    assert.doesNotMatch(lastMessage().message, /global rule/);
+    await command.conf.handler("--project remove 1", ctx);
+    assert.deepEqual(project.list(), []);
+    await command.conf.handler("--project another rule", ctx);
+    await command.conf.handler("--project clear", ctx);
+    assert.deepEqual(project.list(), []);
+    assert.deepEqual(store.list(), ["global rule"]);
+  });
+
+  it("does not fall back to global when no project is available", async () => {
+    const { command, ctx, store, lastMessage } = setup();
+    await command.conf.handler("--project local rule", { ...ctx, cwd: "outside" });
+    assert.equal(lastMessage().severity, "warning");
+    assert.match(lastMessage().message, /no project/);
+    assert.deepEqual(store.list(), []);
+  });
+
   it("completes subcommands but not free-text instructions", () => {
     const { command } = setup();
 
@@ -131,6 +156,9 @@ describe("registerStandingPinCommand", () => {
       command.conf.getArgumentCompletions("re"),
       [{ value: "remove", label: "remove" }],
     );
+    assert.deepEqual(command.conf.getArgumentCompletions("--project re"), [
+      { value: "--project remove", label: "remove" },
+    ]);
     assert.strictEqual(command.conf.getArgumentCompletions("remove 1 "), null);
   });
 });

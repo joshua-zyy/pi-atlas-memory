@@ -30,7 +30,10 @@ export default function memory(pi: ExtensionAPI): void {
   db.setOpenGuard(() => { if (closed) throw new Error(DATABASE_CLOSED_MESSAGE); });
 
   registerMemoryTools(pi, global, projectFor);
-  registerStandingPinCommand(pi, standing);
+  registerStandingPinCommand(pi, standing, cwd => {
+    const project = projectFor(cwd);
+    return project && new StandingInstructions(project.standingFile);
+  });
   registerSessionSearchTool(pi, db, config, { sessionsDir: SESSIONS_DIR, beforeSearch: () => joinSessionBackfill(backfill) });
   if (config.variant === "legacy") registerIndexSessionsCommand(pi, db, SESSIONS_DIR);
 

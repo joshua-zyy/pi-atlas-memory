@@ -61,6 +61,7 @@ test("real extension wiring: scope, mixed Top-3 recall, literal patch and frozen
   ]) await call("memory_write", { scope, topic, summary, content });
   await call("memory_write", { scope: "global", topic: "build-and-ci", summary: "通用构建原则", content: "写上复现命令" });
   await commands.get("memory-pin").handler("Ask before any external send.", ctx);
+  await commands.get("memory-pin").handler("--project Wait before opening a PR.", ctx);
   await handlers.get("session_start")({}, ctx);
   try {
     const prompt = () => {
@@ -71,6 +72,7 @@ test("real extension wiring: scope, mixed Top-3 recall, literal patch and frozen
     const original = prompt();
     assert.match(original["memory-index"], /认领后等 24–48h 再推 PR/);
     assert.match(original["standing-instructions"], /Ask before any external send/);
+    assert.match(original["standing-instructions"], /Project:\n- Wait before opening a PR/);
     for (const [query, topic] of [["构建", "build-and-ci"], ["CI 构建", "build-and-ci"], ["认领", "pr-workflow"], ["PR", "pr-workflow"]]) {
       const result = await call("memory_search", { query, scope, limit: 3 });
       assert.ok(result.details.matches.some(m => m.topic === topic));

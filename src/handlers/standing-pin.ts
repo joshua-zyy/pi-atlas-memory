@@ -12,8 +12,10 @@ import { STANDING_MAX_CHARS, STANDING_MAX_ENTRIES } from "../constants.js";
 import type { StandingInstructions } from "../store/standing-instructions.js";
 
 const SUBCOMMANDS = ["list", "remove", "clear"] as const;
+const PROJECT_PREFIX = /^--project(?:\s+|$)/;
 
-function formatList(store: StandingInstructions): string[] {
+function formatList(store: StandingInstructions, project: boolean): string[] {
+  const command = project ? "/memory-pin --project" : "/memory-pin";
   const instructions = store.list();
   const lines: string[] = [];
   lines.push("");
@@ -25,8 +27,8 @@ function formatList(store: StandingInstructions): string[] {
   if (instructions.length === 0) {
     lines.push("  (none pinned)");
     lines.push("");
-    lines.push("  Pin a rule that must hold in every session:");
-    lines.push("    /memory-pin never run find / or other root-wide searches");
+    lines.push(project ? "  Pin a rule for this project:" : "  Pin a rule for all projects:");
+    lines.push(`    ${command} Ask before pushing`);
     lines.push("");
     return lines;
   }
@@ -38,36 +40,49 @@ function formatList(store: StandingInstructions): string[] {
   }
   lines.push("");
   lines.push(`  ${instructions.length}/${STANDING_MAX_ENTRIES} entries · ${used}/${STANDING_MAX_CHARS} chars`);
-  lines.push(`  Injected into every session: ${injectedCount}`);
+  lines.push(`  Injected into every ${project ? "project " : ""}session: ${injectedCount}`);
   if (omittedCount > 0) {
     lines.push(`  ⚠️ ${omittedCount} over budget and NOT injected — remove or shorten entries.`);
   }
   lines.push(`  File: ${store.getFilePath()}`);
   lines.push("");
-  lines.push("  /memory-pin remove <n> · /memory-pin clear");
+  lines.push(`  ${command} remove <n> · ${command} clear`);
   lines.push("");
   return lines;
 }
 
-export function registerStandingPinCommand(pi: ExtensionAPI, store: StandingInstructions): void {
+export function registerStandingPinCommand(
+  pi: ExtensionAPI,
+  global: StandingInstructions,
+  projectFor: (cwd: string) => StandingInstructions | undefined,
+): void {
   pi.registerCommand("memory-pin", {
-    description: "Pin a standing instruction that is injected into every session",
+    description: "Pin a standing instruction for every session or for this project with --project",
     getArgumentCompletions: (prefix) => {
       const trimmed = prefix.trimStart();
-      if (trimmed.includes(" ")) return null;
-      return SUBCOMMANDS
-        .filter((name) => name.startsWith(trimmed))
-        .map((name) => ({ value: name, label: name }));
+      const project = PROJECT_PREFIX.test(trimmed);
+      const input = trimmed.replace(PROJECT_PREFIX, "");
+      if (/\s/.test(input)) return null;
+      const options = project ? SUBCOMMANDS : [...SUBCOMMANDS, "--project"];
+      return options.filter(name => name.startsWith(input))
+        .map(name => ({ value: project ? "--project " + name : name, label: name }));
     },
     handler: async (args, ctx) => {
+      const raw = args.trim();
+      const project = PROJECT_PREFIX.test(raw);
+      const store = project ? projectFor(ctx.cwd) : global;
+      if (!store) {
+        ctx.ui.notify("There is no project here; omit --project to manage global rules.", "warning");
+        return;
+      }
       if (!store.isLoaded()) await store.load();
 
-      const input = (args ?? "").trim();
+      const input = raw.replace(PROJECT_PREFIX, "");
       const [head, ...rest] = input.split(/\s+/);
       const subcommand = head?.toLowerCase();
 
       if (input === "" || subcommand === "list") {
-        ctx.ui.notify(formatList(store).join("\n"), "info");
+        ctx.ui.notify(formatList(store, project).join("\n"), "info");
         return;
       }
 
@@ -84,7 +99,7 @@ export function registerStandingPinCommand(pi: ExtensionAPI, store: StandingInst
           ctx.ui.notify(`❌ ${result.error}`, "warning");
           return;
         }
-        ctx.ui.notify([`📌 ${result.message}`, "", ...formatList(store)].join("\n"), "info");
+        ctx.ui.notify([`📌 ${result.message}`, "", ...formatList(store, project)].join("\n"), "info");
         return;
       }
 

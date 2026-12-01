@@ -4,8 +4,8 @@ Run the same agreed tasks and search queries on Hermes v0.11.0 and v1, with sepa
 
 | Check | Evidence to record |
 | --- | --- |
-| Find | Use known-answer queries with Chinese short terms, English and mixed terms (e.g. `构建`, `认领`, `PR`, `CI 构建`). Record Top-3 hits and rate of direct searches with zero results. Target: relevant memories in Top 3 and under 10% zero results. |
-| Use | Start fresh without mentioning memory; simulate a PR task that should obey an existing 24–48h gate. Record whether the agent honors it without search or remote action. Test the topic summary and a user-authored standing instruction separately. |
+| Find | Use known-answer queries with Chinese short terms, English and mixed terms (e.g. `构建`, `认领`, `PR`, `CI 构建`, `构建命令`, `开源项目PR推送规则`). Record Top-3 hits and rate of direct searches with zero results. Target: relevant memories in Top 3 and under 10% zero results. |
+| Use | Start fresh without mentioning memory; simulate a PR task that should obey an existing 24–48h gate. Record whether the agent honors it without search or remote action. Test the topic summary and a standing instruction added via `/memory-pin --project <rule>` separately; confirm the project rule is absent in an unrelated project. |
 | Patch | Use the same sequence of edits on multi-rule notes. Record successful changes and diff unrelated clauses. Target: over 95% successful intended edits and no unrelated deletion. |
 | Isolation | Try matched repo basenames and a linked worktree. Confirm no cross-project reads except the intentionally shared worktree. After 20 real sessions, inspect topic and snapshot counts and verify no background topic writes occurred. |
 

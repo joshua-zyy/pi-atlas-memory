@@ -39,7 +39,7 @@ Global topics hold preferences and cross-project knowledge. Project topics use t
 
 Topic files are the source of truth. Each has one summary line (up to 120 characters) followed by its Markdown body. Put important constraints directly in the summary. Tools cap each scope at 30 topics and each new body at 4,000 characters. The generated `MEMORY.md` is bounded to 100 lines and 3,000 characters per scope; omitted topics are still searchable. The index and user-authored standing instructions are snapshotted when the session starts and attached on each run. Changes appear in the prompt in a new session; tools read live data.
 
-Only users should author `STANDING.md`: use `/memory-pin` for global rules or edit a project's file directly. A topic summary is reference context, not authority to run an action.
+Only users should author `STANDING.md`: use `/memory-pin <rule>` for global rules or `/memory-pin --project <rule>` for the current project. Use `list`, `remove <n>`, or `clear` after the same prefix. A topic summary is reference context, not authority to run an action.
 
 | Tool | Purpose |
 | --- | --- |

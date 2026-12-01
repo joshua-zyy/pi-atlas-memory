@@ -63,7 +63,12 @@ function formatIndex(topics: Topic[]): string {
 }
 
 export function searchTerms(query: string): string[] {
-  const terms = [...new Set(query.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean))];
+  const segments = query.normalize("NFKC").toLowerCase().match(/\p{Script=Han}+|[^\s\p{Script=Han}]+/gu) ?? [];
+  const terms = [...new Set(segments.flatMap(segment => {
+    const chars = [...segment];
+    if (chars.length < 3 || !/^\p{Script=Han}/u.test(segment)) return [segment];
+    return [segment, ...chars.slice(1).map((char, i) => chars[i] + char)];
+  }))];
   if (!terms.length) throw new Error("Query is required.");
   return terms;
 }
@@ -137,12 +142,13 @@ export class TopicStore {
     });
   }
 
-  private async save(slug: string, summary: string, content: string): Promise<void> {
+  private async save(slug: string, summary: string, content: string, eol = "\n"): Promise<void> {
     if (!content.trim()) throw new Error("Content cannot be empty; use memory_delete instead.");
     const normalized = checkSummary(summary);
     const blocked = scanContent(content);
     if (blocked) throw new Error(blocked);
-    await atomicWrite(this.file(slug), `---\nsummary: ${JSON.stringify(normalized)}\nupdated: ${new Date().toISOString().slice(0, 10)}\n---\n${content}`);
+    const header = ["---", `summary: ${JSON.stringify(normalized)}`, `updated: ${new Date().toISOString().slice(0, 10)}`, "---", ""].join(eol);
+    await atomicWrite(this.file(slug), header + content);
   }
 
   async create(input: string, summary: string, content: string): Promise<string> {
@@ -163,19 +169,29 @@ export class TopicStore {
     await this.mutate(async () => {
       const topic = await this.load(slug);
       if (!topic) throw new Error("Topic not found; use memory_read to list topics.");
-      const at = topic.content.indexOf(oldText);
+      const eol = topic.raw.startsWith("---\r\n") ? "\r\n" : "\n";
+      const body = topic.content.replaceAll("\r\n", "\n");
+      const oldFragment = oldText.replaceAll("\r\n", "\n");
+      const replacement = newText.replaceAll("\r\n", "\n");
+      const at = body.indexOf(oldFragment);
       if (at < 0) throw new Error("old_text did not match; read the current topic and retry.");
-      if (topic.content.indexOf(oldText, at + 1) >= 0) throw new Error("old_text matched more than once; provide more context.");
-      const content = topic.content.slice(0, at) + newText + topic.content.slice(at + oldText.length);
-      if (content.length > 4000 && content.length > topic.content.length) throw new Error("Keep topic content at or below 4,000 characters.");
-      await this.save(slug, summary ?? topic.summary, content);
+      if (body.indexOf(oldFragment, at + 1) >= 0) throw new Error("old_text matched more than once; provide more context.");
+      const content = body.slice(0, at) + replacement + body.slice(at + oldFragment.length);
+      if (content.length > 4000 && content.length > body.length) throw new Error("Keep topic content at or below 4,000 characters.");
+      await this.save(slug, summary ?? topic.summary, content.replaceAll("\n", eol), eol);
     });
     return slug;
   }
 
   async delete(input: string): Promise<string> {
     const slug = topicSlug(input);
-    await this.mutate(() => fs.unlink(this.file(slug)));
+    await this.mutate(async () => {
+      try { await fs.unlink(this.file(slug)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        throw new Error("Topic not found; use memory_read to list topics.");
+      }
+    });
     return slug;
   }
 
