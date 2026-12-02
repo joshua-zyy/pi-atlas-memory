@@ -31,7 +31,7 @@ Remove-Item Env:npm_config_ignore_scripts
 
 ## 从源码试用
 
-在新版产品分支的本地仓库运行（测试需要 Git）：
+在本仓库根目录运行（测试需要 Git）：
 
 ```sh
 npm ci --ignore-scripts
@@ -79,4 +79,4 @@ pi-claude-memory/
 
 GitHub Actions 在 Linux 和 Windows 上跑类型检查、测试和 npm 打包预检，不会自动发布。
 
-`PLAN.md` 是这份 fork 的计划；[CHANGELOG.md](./CHANGELOG.md) 记录自己的版本变化。[v1 验收说明](https://github.com/joshua-zyy/pi-hermes-memory/blob/feat/claude-memory-v1/docs/v1-validation.md) 列出了验收标准。上游 Hermes 的计划和变更日志保留在 `docs/upstream/`，旧版分期文档也只作为历史参考。
+`PLAN.md` 是这份 fork 的计划；[CHANGELOG.md](./CHANGELOG.md) 记录自己的版本变化。[v1 验收说明](https://github.com/joshua-zyy/pi-claude-memory/blob/main/docs/v1-validation.md) 列出了验收标准。上游 Hermes 的计划和变更日志保留在 `docs/upstream/`，旧版分期文档也只作为历史参考。

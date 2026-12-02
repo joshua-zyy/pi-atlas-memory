@@ -31,7 +31,7 @@ Disabling install scripts lets npm use the SQLite dependency’s bundled binarie
 
 ## Try from source
 
-In a checkout of the product branch (Git is also needed by the tests):
+From a checkout of this repository (Git is also needed by the tests):
 
 ```sh
 npm ci --ignore-scripts
@@ -79,4 +79,4 @@ The default session search returns SQLite-indexed text snippets. Use `/memory-in
 
 GitHub Actions checks types, runs tests, and previews the npm package on Linux and Windows. This workflow does not publish anything.
 
-`PLAN.md` describes this fork’s direction; [CHANGELOG.md](./CHANGELOG.md) records its releases. See [the v1 validation plan](https://github.com/joshua-zyy/pi-hermes-memory/blob/feat/claude-memory-v1/docs/v1-validation.md) for the test criteria. The original Hermes plan and changelog are preserved under `docs/upstream/`. The older versioned docs describe Hermes, not this fork.
+`PLAN.md` describes this fork’s direction; [CHANGELOG.md](./CHANGELOG.md) records its releases. See [the v1 validation plan](https://github.com/joshua-zyy/pi-claude-memory/blob/main/docs/v1-validation.md) for the test criteria. The original Hermes plan and changelog are preserved under `docs/upstream/`. The older versioned docs describe Hermes, not this fork.

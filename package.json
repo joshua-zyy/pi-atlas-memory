@@ -35,7 +35,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/joshua-zyy/pi-hermes-memory.git"
+    "url": "git+https://github.com/joshua-zyy/pi-claude-memory.git"
   },
   "engines": {
     "node": ">=22.19.0"
