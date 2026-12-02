@@ -1,10 +1,35 @@
 # Pi Claude Memory
 
-A standalone fork of [pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory) for Pi 1.7+. Keep durable memory as small, editable Markdown topics. There is no background learning, Dreaming, migration, or change to Pi compaction in v1.
+Claude Code–style topic memory for [Pi](https://pi.dev), built as an independent fork of [pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory).
 
-## Try it locally
+- **Two short indexes.** Pi sees separate global and project topic summaries, then reads the matching Markdown file instead of loading every note.
+- **Five topic tools.** Search, read, create, patch an exact fragment, or delete a topic explicitly. Creating a topic never overwrites another one.
+- **Repository isolation.** Two repositories with the same name do not share memory; linked worktrees of one repository do.
+- **No background learning.** `session_search` can find past Pi conversations without turning work updates into permanent notes. There is no Dreaming, automatic migration, or change to Pi compaction in v1.
 
-Prerequisites: Pi 1.7+, Node 22.19+ and Git (for development tests).
+## Install the Beta
+
+Requires Pi 1.7+ and Node 22.19+. Use a separate Pi profile by setting `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` before installing and starting Pi. Do not load this extension and Hermes together: both register some of the same tool names.
+
+Once the Beta is on npm, install the pinned version from Bash:
+
+```sh
+npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.0.0-beta.1
+```
+
+On Windows PowerShell, run in a separate terminal:
+
+```powershell
+$env:npm_config_ignore_scripts = 'true'
+pi install npm:@joshua-zyy/pi-claude-memory@1.0.0-beta.1
+Remove-Item Env:npm_config_ignore_scripts
+```
+
+Disabling install scripts lets npm use the SQLite dependency’s bundled binaries on supported platforms instead of triggering a native rebuild. It does not change the profile’s npm configuration.
+
+## Try from source
+
+In a checkout of the product branch (Git is also needed by the tests):
 
 ```sh
 npm ci --ignore-scripts
@@ -12,10 +37,6 @@ npm run check
 npm test
 pi -e ./src/index.ts
 ```
-
-The locked SQLite dependency bundles prebuilt binaries for supported platforms; `--ignore-scripts` skips npm’s implicit native rebuild.
-
-Disable the Hermes extension in the test profile: the two extensions register overlapping tool names. This project uses the npm name `@joshua-zyy/pi-claude-memory` in its metadata; this branch does not publish it.
 
 ## Memory layout
 
@@ -52,4 +73,4 @@ Only users should author `STANDING.md`: use `/memory-pin <rule>` for global rule
 
 The default session search returns SQLite-indexed text snippets. Use `/memory-index-sessions` to import all available sessions. To use raw JSONL line-range anchors instead, set `{"sessionSearch":{"variant":"anchors"}}` in `config.json`. The anchor variant does not build a database. Both modes honor `PI_CODING_AGENT_SESSION_DIR`.
 
-Historical upstream plans and changes are kept for attribution in `docs/`, `PLAN.md`, and `CHANGELOG.md`; they do not describe this fork. See [the v1 validation plan](docs/v1-validation.md) before moving to Dreaming.
+Historical upstream plans and changes are kept for attribution in `docs/`, `PLAN.md`, and `CHANGELOG.md`; they do not describe this fork. See [the v1 validation plan](https://github.com/joshua-zyy/pi-hermes-memory/blob/feat/claude-memory-v1/docs/v1-validation.md) for the test criteria.

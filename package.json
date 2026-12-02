@@ -1,7 +1,7 @@
 {
   "name": "@joshua-zyy/pi-claude-memory",
-  "version": "1.0.0",
-  "description": "Global and project topic memory for Pi, with local session search.",
+  "version": "1.0.0-beta.1",
+  "description": "Two-level Markdown memory for Pi with exact topic edits and local session search.",
   "type": "module",
   "main": "src/index.ts",
   "files": [
@@ -22,9 +22,15 @@
     "pi-package",
     "pi-extension",
     "memory",
+    "topic-memory",
+    "markdown",
     "session-search"
   ],
   "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "tag": "beta"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/joshua-zyy/pi-hermes-memory.git"
@@ -33,22 +39,21 @@
     "node": ">=22.19.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": ">=1.7.0",
     "@earendil-works/pi-coding-agent": ">=1.7.0",
-    "@earendil-works/pi-tui": ">=1.7.0"
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-coding-agent": "1.7.0",
     "@earendil-works/pi-tui": "1.7.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.19.0",
     "tsx": "^4.21.0",
+    "typebox": "^1.1.33",
     "typescript": "^6.0.3"
   },
   "dependencies": {
-    "better-sqlite3": "^13.0.3",
-    "strip-ansi": "7.2.0",
-    "typebox": "^1.1.33"
+    "better-sqlite3": "13.0.3",
+    "strip-ansi": "7.2.0"
   }
 }
