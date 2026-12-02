@@ -5,7 +5,9 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { projectId } from "../src/project.js";
+import { captureMemoryPrompt } from "../src/prompt-context.js";
 import { TopicStore } from "../src/store/topic-store.js";
+import { StandingInstructions } from "../src/store/standing-instructions.js";
 import { DatabaseManager } from "../src/store/db.js";
 import { rmTestDir } from "./helpers/cleanup.js";
 
@@ -97,6 +99,23 @@ test("real extension wiring: scope, mixed Top-3 recall, literal patch and frozen
   } finally {
     await handlers.get("session_shutdown")({}, ctx);
   }
+});
+
+test("prompt reports when no topics are visible at session start", async t => {
+  const root = await fixture(t);
+  const global = new TopicStore(path.join(root, "global"));
+  const project = new TopicStore(path.join(root, "project"));
+  const standing = new StandingInstructions(global.standingFile);
+
+  const empty = await captureMemoryPrompt(global, standing, project);
+  assert.match(empty["memory-index"], /No saved topics were visible at session start/);
+  assert.match(empty["memory-index"], /Skip memory_search unless/);
+  assert.match(empty["memory-policy"], /session_search for past conversations/);
+
+  await project.create("build", "Use pnpm to build", "Run pnpm build.");
+  const populated = await captureMemoryPrompt(global, standing, project);
+  assert.match(populated["memory-index"], /Project:\n[\s\S]*`build\.md`/);
+  assert.doesNotMatch(populated["memory-index"], /No saved topics/);
 });
 
 test("derived index is bounded and repairs drift; mutations detect overlaps and concurrent stale reads", async t => {

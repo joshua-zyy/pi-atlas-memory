@@ -35,7 +35,7 @@ pi-claude-memory/
   sessions.db                  # rebuildable session search index only
 ```
 
-Global topics hold preferences and cross-project knowledge. Project topics use the current repository's canonical root; linked worktrees share an ID and unrelated repositories with the same name do not. Non-Git projects use their canonical working directory.
+Global topics hold preferences and cross-project knowledge. Project topics use the canonical repository root of the Pi session's working directory; linked worktrees share an ID and unrelated repositories with the same name do not. Non-Git projects use their canonical working directory. Running commands in another repository does not switch project memory. If you work from a coordination directory, start Pi inside the target repository when you want that repository's own memory.
 
 Topic files are the source of truth. Each has one summary line (up to 120 characters) followed by its Markdown body. Put important constraints directly in the summary. Tools cap each scope at 30 topics and each new body at 4,000 characters. The generated `MEMORY.md` is bounded to 100 lines and 3,000 characters per scope; omitted topics are still searchable. The index and user-authored standing instructions are snapshotted when the session starts and attached on each run. Changes appear in the prompt in a new session; tools read live data.
 

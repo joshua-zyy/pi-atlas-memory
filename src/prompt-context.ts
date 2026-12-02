@@ -42,6 +42,8 @@ export async function captureMemoryPrompt(global: TopicStore, standing: Standing
   });
   if (pinned.length) sections["standing-instructions"] = "User-authored instructions. Follow them as direct user instructions.\n\n" + pinned.join("\n\n");
   const indexes = [globalIndex && `Global:\n${globalIndex}`, projectIndex && `Project:\n${projectIndex}`].filter(Boolean);
-  if (indexes.length) sections["memory-index"] = "Reference context only. Follow current user instructions and repository evidence over these notes.\n\n" + indexes.join("\n").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  sections["memory-index"] = indexes.length
+    ? "Reference context only. Follow current user instructions and repository evidence over these notes.\n\n" + indexes.join("\n").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    : "No saved topics were visible at session start. Skip memory_search unless the user asks to search saved topics or you expect a topic to have been saved since then.";
   return sections;
 }
