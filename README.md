@@ -1,5 +1,7 @@
 # Pi Claude Memory
 
+English | [简体中文](README.zh-CN.md)
+
 Claude Code–style topic memory for [Pi](https://pi.dev), built as an independent fork of [pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory).
 
 - **Two short indexes.** Pi sees separate global and project topic summaries, then reads the matching Markdown file instead of loading every note.
@@ -73,4 +75,8 @@ Only users should author `STANDING.md`: use `/memory-pin <rule>` for global rule
 
 The default session search returns SQLite-indexed text snippets. Use `/memory-index-sessions` to import all available sessions. To use raw JSONL line-range anchors instead, set `{"sessionSearch":{"variant":"anchors"}}` in `config.json`. The anchor variant does not build a database. Both modes honor `PI_CODING_AGENT_SESSION_DIR`.
 
-Historical upstream plans and changes are kept for attribution in `docs/`, `PLAN.md`, and `CHANGELOG.md`; they do not describe this fork. See [the v1 validation plan](https://github.com/joshua-zyy/pi-hermes-memory/blob/feat/claude-memory-v1/docs/v1-validation.md) for the test criteria.
+## Development and project history
+
+GitHub Actions checks types, runs tests, and previews the npm package on Linux and Windows. This workflow does not publish anything.
+
+`PLAN.md` describes this fork’s direction; [CHANGELOG.md](./CHANGELOG.md) records its releases. See [the v1 validation plan](https://github.com/joshua-zyy/pi-hermes-memory/blob/feat/claude-memory-v1/docs/v1-validation.md) for the test criteria. The original Hermes plan and changelog are preserved under `docs/upstream/`. The older versioned docs describe Hermes, not this fork.
