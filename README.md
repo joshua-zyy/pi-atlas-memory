@@ -1,93 +1,179 @@
 # Pi Claude Memory
 
+[![npm version](https://img.shields.io/npm/v/@joshua-zyy/pi-claude-memory)](https://www.npmjs.com/package/@joshua-zyy/pi-claude-memory)
+[![GitHub Actions CI](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 English | [简体中文](README.zh-CN.md)
 
-Claude Code–style topic memory for [Pi](https://pi.dev), built as an independent fork of [pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory).
+**Claude Code–style memory for [Pi](https://pi.dev): short Markdown indexes, precise topic edits, and source-cited proposals you review before saving.**
 
-- **Two short indexes.** Pi sees separate global and project topic summaries, then reads the matching Markdown file instead of loading every note.
-- **Five topic tools.** Search, read, create, patch an exact fragment, or delete a topic explicitly. Creating a topic never overwrites another one.
-- **Repository isolation.** Two repositories with the same name do not share memory; linked worktrees of one repository do.
-- **No background learning.** `session_search` can find past Pi conversations without turning work updates into permanent notes. There is no automatic memory review or migration, and no change to Pi compaction.
+## Why Pi Claude Memory
 
-## Install v1.0.0
+- **Load the index, not the whole notebook.** Pi sees short topic summaries and reads full notes only when needed.
+- **Keep memory in Markdown.** Each topic is a file; an exact-fragment patch leaves unrelated text alone.
+- **Keep projects separate.** Global preferences are shared; unrelated repositories never share project memory, even with the same name.
+- **Review first, write second.** `/memory-dream` proposes changes from past sessions. Apply only the rows you approve; it never runs in the background.
 
-Requires Pi 1.7+ and Node 22.19+. Use a separate Pi profile by setting `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` before installing and starting Pi. Do not load this extension and Hermes together: both register some of the same tool names.
+| Aspect | Pi Claude Memory | [pi-hermes-memory v0.12.0](https://github.com/chandra447/pi-hermes-memory/blob/1588d9e3eee3a9210621ea3935b4e0d2dddfdd8b/README.md) |
+| --- | --- | --- |
+| Source of truth | Markdown topic files; SQLite indexes sessions only. | Markdown memory with a SQLite search mirror and an extended SQLite store in policy-only mode. |
+| Prompt injection | Short global and project indexes plus user-authored pins. | Policy-only by default; optional full memory injection; pins in both modes. |
+| Updates | Explicit topic operations, with patches that match one exact fragment. | Add, replace, or remove entries; replace and remove match a substring. |
+| Offline preparation | Model-free `--dry-run`; the proposal itself uses Pi's selected model. | Manual Markdown sync is local; `/memory-consolidate` uses a model. |
+| Background writes | No background writes to memory topics. | Background review, correction saves, and session flushes can write memory. |
 
-Once v1.0.0 is on npm, install this stable release from Bash:
+## Quick Start
 
-```sh
-npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.0.0
+Requires Pi 1.7+ and Node.js 22.19+.
+
+Bash:
+
+```bash
+npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.1.0
 ```
 
-On Windows PowerShell, run in a separate terminal:
+PowerShell:
 
 ```powershell
 $env:npm_config_ignore_scripts = 'true'
-pi install npm:@joshua-zyy/pi-claude-memory@1.0.0
+pi install npm:@joshua-zyy/pi-claude-memory@1.1.0
 Remove-Item Env:npm_config_ignore_scripts
 ```
 
-Disabling install scripts lets npm use the SQLite dependency’s bundled binaries on supported platforms instead of triggering a native rebuild. It does not change the profile’s npm configuration.
+> **Note:** Do not load this extension and `pi-hermes-memory` together; they register some of the same tools and commands.
 
-## Try from source
+<details>
+<summary>Try it in an isolated Pi profile</summary>
 
-From a checkout of this repository (Git is also needed by the tests):
+In a separate terminal, set both directories before running the matching install block above. Then start `pi` in that terminal.
 
-```sh
-npm ci --ignore-scripts
-npm run check
-npm test
-pi -e ./src/index.ts
+Bash:
+
+```bash
+trial="$(mktemp -d)"
+if command -v cygpath >/dev/null 2>&1; then trial="$(cygpath -am "$trial")"; fi
+export PI_CODING_AGENT_DIR="$trial/agent"
+export PI_CODING_AGENT_SESSION_DIR="$trial/sessions"
 ```
 
-## Memory layout
+PowerShell:
 
-The root is `$PI_CODING_AGENT_DIR/pi-claude-memory` (default agent directory: `~/.pi/agent`). This extension neither loads nor migrates Hermes memory.
+```powershell
+$trial = Join-Path ([System.IO.Path]::GetTempPath()) ('pi-claude-memory-' + [guid]::NewGuid().ToString('N'))
+$env:PI_CODING_AGENT_DIR = Join-Path $trial 'agent'
+$env:PI_CODING_AGENT_SESSION_DIR = Join-Path $trial 'sessions'
+```
+
+</details>
+
+## How It Works
+
+### A short index and one topic file
+
+`MEMORY.md` is generated from the topics. At session start, Pi takes a snapshot of the indexes and user-authored `STANDING.md` pins; the topic tools read the files live. Here are the files after approving the example below.
+
+**`MEMORY.md`**
+
+```markdown
+# Memory Index
+
+- `pi-model-match-warnings.md`: Pi startup 'No models match pattern': check settings.json enabledModels separately from models.json.
+```
+
+**`topics/pi-model-match-warnings.md`**
+
+```markdown
+---
+summary: "Pi startup 'No models match pattern': check settings.json enabledModels separately from models.json."
+updated: 2026-12-06
+---
+At startup, Pi matches the `enabledModels` switch list in `settings.json` against currently available models. Removing a model definition from `models.json` does not clear its `enabledModels` entry. For `Warning: No models match pattern`, remove entries for retired models; for models you still want, verify the current model ID and provider availability. If the saved default was retired too, select and save an available replacement.
+```
+
+### Review past sessions with `/memory-dream`
+
+A verified global review, with session IDs anonymized:
+
+1. **Preview, then open a fresh session.** In the directory that produced the sessions, run these in Pi. The dry run reported 4 selected sessions, 15 text lines, and 4,124 characters; it did not call the model or advance a cursor.
+
+   ```text
+   /memory-dream --global --dry-run
+   /new
+   /memory-dream --global
+   ```
+
+   With `--global`, inspect the local preview. Edit or delete whole evidence lines before saving to send to Pi's selected model; cancel to send nothing. Without `--global`, the command reviews the current project.
+
+2. **Check the proposal and its sources.** The proposal turn blocks every model tool. Evidence labels use the last eight characters of a session ID and the physical JSONL line number.
+
+   | No. | Action | Topic | Summary and change | Evidence |
+   | --- | --- | --- | --- | --- |
+   | 1 | write | pi-model-match-warnings | Check `enabledModels` against available models; deleting a definition in `models.json` does not remove its entry from the switch list. Check the saved default separately. | [7ab31c92:L51] [e4c682b1:L62] [e4c682b1:L94] |
+
+3. **Apply only what you approve.** Reply `apply 1` (or `执行 1`). This permits the selected topic action in the original scope. Wait for `Saved global/pi-model-match-warnings.` The topic file and index above are then on disk. A `pin-candidate` is only a suggestion; use `/memory-pin` yourself to pin it.
+
+4. **Mark the batch as reviewed.** In the same review session, mark the frozen line ranges and run the dry run again. You can also mark a reviewed batch after skipping all its proposals. In this example, the second scan selected 0 sessions and 0 text lines.
+
+   ```text
+   /memory-dream --global --mark
+   /memory-dream --global --dry-run
+   ```
+
+## Tools & Commands Reference
+
+### Model tools
+
+| Tool | What it does |
+| --- | --- |
+| `memory_read` | Read one complete topic in the global or current project store. |
+| `memory_write` | Create a topic; it never overwrites an existing one. |
+| `memory_patch` | Replace a unique exact `old_text` fragment, optionally updating the summary. |
+| `memory_delete` | Delete a topic when the user has authorized removal. |
+| `memory_search` | Search global and current project topics by keyword, including short Chinese terms. Shows the searched scope when no matches are found. |
+| `session_search` | Search past local Pi sessions for snippets or JSONL line ranges, depending on search mode. |
+
+### Slash commands
+
+| Command | What it does |
+| --- | --- |
+| `/memory-pin` | Manage user-authored pins in `STANDING.md`; `--project` selects the current project. Supports `list`, `remove <n>`, and `clear`. |
+| `/memory-dream` | Review a project, or use `--global` for sessions from this launch directory. `--dry-run` previews locally; `--mark` records a completed review. |
+| `/memory-index-sessions` | Import existing Pi sessions into the local SQLite index in the default search mode. |
+
+## Storage Layout & Boundaries
+
+The store is `$PI_CODING_AGENT_DIR/pi-claude-memory/` (default: `~/.pi/agent/pi-claude-memory/`):
 
 ```text
 pi-claude-memory/
-  config.json                  # optional
-  global/
-    STANDING.md
-    MEMORY.md
-    topics/*.md
-  projects/<project-id>/
-    STANDING.md
-    MEMORY.md
-    topics/*.md
-  sessions.db                  # rebuildable session search index only
+├── config.json               # optional settings
+├── global/
+│   ├── MEMORY.md             # generated topic index
+│   ├── STANDING.md           # user-authored pins
+│   ├── topics/<slug>.md      # source of truth
+│   └── dream-cursor.json     # written by --mark
+├── projects/<project-id>/    # same files, scoped to one project
+└── sessions.db               # rebuildable SQLite session index (default mode)
 ```
 
-Global topics hold preferences and cross-project knowledge. Project topics use the canonical repository root of the Pi session's working directory; linked worktrees share an ID and unrelated repositories with the same name do not. Non-Git projects use their canonical working directory. Running commands in another repository does not switch project memory. If you work from a coordination directory, start Pi inside the target repository when you want that repository's own memory.
+- **Budgets:** 30 topics per scope, 4,000 characters per new topic body, and 100 lines / 3,000 characters per index. Topics omitted from an index are still searchable.
+- **Project scope:** The canonical Git root of the launch directory is the key. Linked worktrees share memory; same-name repositories at different roots do not. Outside Git, the real working directory is the key; home and filesystem roots have no project scope. A shared coordination directory does not follow you into another repo when a tool runs `cd`. Start Pi in that repo to use its project memory.
+- **Review scope:** Global review still selects only the exact launch directory. Start Pi in a non-repository directory when reviewing general preferences. A batch includes up to 8 sessions and 60,000 characters including the memory snapshot. The first scan considers files modified in the last 14 days; unfinished ranges are not aged out. `--mark` advances only the frozen physical lines; Dream review sessions are excluded from later scans.
+- **Session search:** To get JSONL line-range anchors instead of SQLite snippets, set `{"sessionSearch":{"variant":"anchors"}}` in `config.json`. This mode does not build a session index or register `/memory-index-sessions`. Both modes honor `PI_CODING_AGENT_SESSION_DIR`. Hermes data is not imported automatically.
 
-Topic files are the source of truth. Each has one summary line (up to 120 characters) followed by its Markdown body. Put important constraints directly in the summary. Tools cap each scope at 30 topics and each new body at 4,000 characters. The generated `MEMORY.md` is bounded to 100 lines and 3,000 characters per scope; omitted topics are still searchable. The index and user-authored standing instructions are snapshotted when the session starts and attached on each run. Changes appear in the prompt in a new session; tools read live data.
+## Development & Credits
 
-Only users should author `STANDING.md`: use `/memory-pin <rule>` for global rules or `/memory-pin --project <rule>` for the current project. Use `list`, `remove <n>`, or `clear` after the same prefix. A topic summary is reference context, not authority to run an action.
+Git is required for tests. Run from this checkout and use an isolated Pi profile without either memory extension installed for the source run:
 
-| Tool | Purpose |
-| --- | --- |
-| `memory_read` | Read a topic by `scope` and `topic`. |
-| `memory_write` | Create a new topic; never overwrites an existing one. |
-| `memory_patch` | Replace a unique exact `old_text` fragment with `new_text`. Optionally update the summary. |
-| `memory_delete` | Explicitly remove a topic. |
-| `memory_search` | Find topics globally and in the current project, including short Chinese terms. |
-| `session_search` | Search past Pi sessions locally. |
+```bash
+npm ci --ignore-scripts
+npm run check
+npm test
+npm pack --dry-run --ignore-scripts --offline
+pi -e ./src/index.ts
+```
 
-The default session search returns SQLite-indexed text snippets. Use `/memory-index-sessions` to import all available sessions. To use raw JSONL line-range anchors instead, set `{"sessionSearch":{"variant":"anchors"}}` in `config.json`. The anchor variant does not build a database. Both modes honor `PI_CODING_AGENT_SESSION_DIR`.
+GitHub Actions runs the type check, tests, and pack preview on Linux and Windows. It does not publish. See the [changelog](./CHANGELOG.md) for release history.
 
-## Manual memory review (v1.5 development)
-
-The published v1.0.0 does not include `/memory-dream`. To try it from this development branch:
-
-1. Run `/memory-dream --dry-run` in any session to see the local candidate counts, physical JSONL line ranges, and evidence size. It sends nothing to the model and saves no cursor.
-2. Open an empty session with `/new`, then run `/memory-dream`. It sends a bounded package of the current project's history and memory to Pi's selected model. All model tools are blocked during the proposal. For `--global`, only sessions from the exact launch directory are eligible. Start from a non-repository directory and inspect or redact the local preview before saving it to send. Cancel to keep it local.
-3. If you want to apply topic proposals, reply with their numbers, e.g. `apply 1,3`. Only the selected topic actions in the original scope are allowed for that reply. A `pin-candidate` is advisory; use `/memory-pin` yourself if desired.
-4. When finished reviewing, run `/memory-dream --mark` (or `/memory-dream --global --mark`) in that review session. It commits only that completed batch's frozen ranges to the scope's `dream-cursor.json`, including when you accept no changes. Dry runs, aborted runs, and invalid proposals cannot be marked.
-
-The first scan considers files modified in the last 14 days, including older sessions resumed during that window. Unreviewed lines remain eligible after that window; the cursor only advances through contiguous physical lines included in a reviewed batch. A batch includes up to eight sessions and 60,000 characters including the memory snapshot. Review sessions are excluded from future Dream scans, and project Git history is reference only.
-
-## Development and project history
-
-GitHub Actions checks types, runs tests, and previews the npm package on Linux and Windows. This workflow does not publish anything.
-
-`PLAN.md` describes this fork’s direction; [CHANGELOG.md](./CHANGELOG.md) records its releases. See [the v1 validation plan](https://github.com/joshua-zyy/pi-claude-memory/blob/main/docs/v1-validation.md) for the test criteria. The original Hermes plan and changelog are preserved under `docs/upstream/`. The older versioned docs describe Hermes, not this fork.
+Thanks to [chandra447/pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory), the upstream project this independent fork builds on. Licensed under [MIT](./LICENSE).

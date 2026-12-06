@@ -1,93 +1,179 @@
 # Pi Claude Memory
 
+[![npm 版本](https://img.shields.io/npm/v/@joshua-zyy/pi-claude-memory)](https://www.npmjs.com/package/@joshua-zyy/pi-claude-memory)
+[![GitHub Actions CI](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml)
+[![MIT 协议](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 简体中文 | [English](README.md)
 
-给 [Pi](https://pi.dev) 用的主题记忆插件，采用类似 Claude Code 的目录方式，独立 fork 自 [pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory)。
+**给 [Pi](https://pi.dev) 的 Claude Code 风格记忆：短目录、精确修改，先看带出处的提案，再决定是否写入。**
 
-- **全局和项目各一份短目录。** Pi 先看主题摘要，再按需读 Markdown 正文，不用把所有记忆塞进提示词。
-- **五个主题工具。** 支持搜索、读取、新建、精确修改片段和显式删除。新建不会覆盖已有主题。
-- **按仓库隔离。** 同名的不同仓库不共享记忆；同一仓库的关联 worktree 共用记忆。
-- **不后台自动写记忆。** `session_search` 用来翻过往对话，不会把任务进度自动写成长久记忆。不会自动审阅或迁移记忆，也不修改 Pi 的上下文压缩逻辑。
+## 为什么选 Pi Claude Memory
 
-## 安装 v1.0.0 正式版
+- **只加载目录，不塞满提示词。** Pi 先看到简短摘要，需要时再读主题正文。
+- **记忆就是 Markdown。** 每个主题一个文件；精确修改片段，不碰无关条款。
+- **各项目记忆互不串库。** 全局偏好共享；不同仓库即使同名，也不共享项目记忆。
+- **先审阅，再写入。** `/memory-dream` 从旧会话提出改动，只执行你确认的条目，不在后台运行。
 
-需要 Pi 1.7+ 和 Node 22.19+。安装和启动前，用 `PI_CODING_AGENT_DIR` 和 `PI_CODING_AGENT_SESSION_DIR` 配置一套独立的 Pi 环境。不要和 Hermes 同时加载：两个插件有同名工具。
+| 对比项 | Pi Claude Memory | [pi-hermes-memory v0.12.0](https://github.com/chandra447/pi-hermes-memory/blob/1588d9e3eee3a9210621ea3935b4e0d2dddfdd8b/README.md) |
+| --- | --- | --- |
+| 存储真源 | Markdown 主题文件；SQLite 只索引会话。 | Markdown 记忆加 SQLite 搜索镜像；仅策略模式还可在 SQLite 中扩展存储。 |
+| 提示词注入 | 全局、项目各一份短目录，加上用户置顶规则。 | 默认只注入策略，可切换为完整记忆注入；两种模式均支持置顶规则。 |
+| 更新机制 | 按主题显式操作；修改时只替换唯一精确匹配的片段。 | 按条目新增、替换、移除；替换和移除按子串匹配。 |
+| 离线整理 | `--dry-run` 不调模型；生成提案使用 Pi 当前选中的模型。 | 可手动同步本地 Markdown；`/memory-consolidate` 依赖模型。 |
+| 后台写入 | 不后台写入主题。 | 后台审查、纠正保存和会话收尾可以写入记忆。 |
 
-v1.0.0 上架 npm 后，在 Bash 中安装此正式版：
+## 快速上手
 
-```sh
-npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.0.0
+需要 Pi 1.7+ 和 Node.js 22.19+。
+
+Bash:
+
+```bash
+npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.1.0
 ```
 
-Windows PowerShell 用户在单独的终端里运行：
+PowerShell:
 
 ```powershell
 $env:npm_config_ignore_scripts = 'true'
-pi install npm:@joshua-zyy/pi-claude-memory@1.0.0
+pi install npm:@joshua-zyy/pi-claude-memory@1.1.0
 Remove-Item Env:npm_config_ignore_scripts
 ```
 
-跳过安装脚本后，在支持的平台上会使用 SQLite 依赖自带的预编译二进制，不触发本地编译。这不会写入 npm 配置文件。
+> **注意：**不要与 `pi-hermes-memory` 同时加载，两个插件注册了部分同名工具和命令。
 
-## 从源码试用
+<details>
+<summary>在隔离的 Pi 环境试用</summary>
 
-在本仓库根目录运行（测试需要 Git）：
+在单独的终端先设好两个目录，再运行上方对应的安装命令，之后从这个终端启动 `pi`。
 
-```sh
-npm ci --ignore-scripts
-npm run check
-npm test
-pi -e ./src/index.ts
+Bash:
+
+```bash
+trial="$(mktemp -d)"
+if command -v cygpath >/dev/null 2>&1; then trial="$(cygpath -am "$trial")"; fi
+export PI_CODING_AGENT_DIR="$trial/agent"
+export PI_CODING_AGENT_SESSION_DIR="$trial/sessions"
 ```
 
-## 记忆放在哪里
+PowerShell:
 
-根目录为 `$PI_CODING_AGENT_DIR/pi-claude-memory`（Pi 的默认配置目录是 `~/.pi/agent`）。本插件不会读取或迁移 Hermes 的记忆库。
-
-```text
-pi-claude-memory/
-  config.json                  # 可选的插件配置
-  global/                      # 全局记忆
-    STANDING.md                # 用户置顶的规则
-    MEMORY.md                  # 自动生成的主题目录
-    topics/*.md                # 主题正文
-  projects/<project-id>/      # 项目记忆
-    STANDING.md
-    MEMORY.md
-    topics/*.md
-  sessions.db                  # 可重建的会话搜索索引，不存主题正文
+```powershell
+$trial = Join-Path ([System.IO.Path]::GetTempPath()) ('pi-claude-memory-' + [guid]::NewGuid().ToString('N'))
+$env:PI_CODING_AGENT_DIR = Join-Path $trial 'agent'
+$env:PI_CODING_AGENT_SESSION_DIR = Join-Path $trial 'sessions'
 ```
 
-全局主题存偏好或跨项目知识。项目主题按当前 Pi 会话工作目录对应的仓库根路径归属；没有 Git 仓库时则用工作目录的真实路径。在工具里运行 `cd` 去另一个仓库不会切换项目记忆。如果经常从中枢目录调度任务，想使用某个仓库自己的记忆时，请从那个仓库里启动 Pi。
+</details>
 
-`topics/*.md` 是记忆内容的唯一来源。每个主题有一行摘要（最多 120 字符）和 Markdown 正文，关键约束建议写进摘要。工具限制每个作用域最多 30 个主题，新建正文最多 4,000 字符；自动生成的 `MEMORY.md` 最多 100 行、3,000 字符，没放进目录的主题仍可以搜到。目录和置顶规则在会话开始时加入提示词；更新后的提示词在新会话生效，工具则直接读最新内容。
+## 工作方式
 
-`STANDING.md` 由用户管理：用 `/memory-pin <规则>` 给全局置顶，或用 `/memory-pin --project <规则>` 给当前项目置顶。相同前缀下也支持 `list`、`remove <编号>` 和 `clear`。主题摘要是参考信息，不能代替用户对操作的授权。
+### 一份短目录和一份主题文件
+
+`MEMORY.md` 由主题生成。会话启动时，Pi 会保存目录和用户置顶规则 `STANDING.md` 的快照；主题工具则直接读取最新文件。下面是采纳下方示例提案后的文件（中文示例）。
+
+**`MEMORY.md`**
+
+```markdown
+# Memory Index
+
+- `pi-model-match-warnings.md`: Pi 启动提示 'No models match pattern' 时，分别核对 settings.json 的 enabledModels 与 models.json。
+```
+
+**`topics/pi-model-match-warnings.md`**
+
+```markdown
+---
+summary: "Pi 启动提示 'No models match pattern' 时，分别核对 settings.json 的 enabledModels 与 models.json。"
+updated: 2026-12-06
+---
+Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enabledModels`。删除 `models.json` 里的模型定义并不会清除名单项。遇到 `Warning: No models match pattern`，移除停用的条目；还要用的模型，核对当前模型 ID 和供应商可用性。如果保存的默认模型也已停用，另选并保存一个可用模型。
+```
+
+### 用 `/memory-dream` 审阅旧会话
+
+一次已验证的全局审阅流程，会话 ID 已匿名化：
+
+1. **先试扫，再开空会话。** 从产生这些会话的目录启动 Pi，依次运行。示例试扫入选 4 个会话、15 条文本、4,124 字符，未调用模型或推进游标。
+
+   ```text
+   /memory-dream --global --dry-run
+   /new
+   /memory-dream --global
+   ```
+
+   使用 `--global` 时先看本地预览，可编辑或删除整条证据；保存后才发给 Pi 当前选中的模型，取消则不发送。不加 `--global` 时整理当前项目。
+
+2. **核对提案和出处。** 提案轮拦住所有模型工具。引用由会话 ID 后八位和 JSONL 物理行号组成。
+
+   | No. | Action | Topic | Summary and change | Evidence |
+   | --- | --- | --- | --- | --- |
+   | 1 | write | pi-model-match-warnings | 先对照 `enabledModels` 与可用模型；删掉 `models.json` 里的定义不会清除切换名单项。再单独核对保存的默认模型。 | [7ab31c92:L51] [e4c682b1:L62] [e4c682b1:L94] |
+
+3. **只执行你认可的项。** 回复 `执行 1`（或 `apply 1`），只放行原作用域里选中的主题动作。等到 `Saved global/pi-model-match-warnings.`，上面示例中的主题和索引就已写入。`pin-candidate` 只建议置顶，如需采纳请自己运行 `/memory-pin`。
+
+4. **单独标记已审。** 在原审阅会话标记冻结的行号范围，再跑一次试扫。即使不采纳任何提案，也可以把看完的批次标为已审。示例中再次试扫入选 0 个会话、0 条文本。
+
+   ```text
+   /memory-dream --global --mark
+   /memory-dream --global --dry-run
+   ```
+
+## 工具与命令速查
+
+### 模型工具
 
 | 工具 | 用途 |
 | --- | --- |
-| `memory_read` | 按 `scope` 和 `topic` 读完整主题。 |
-| `memory_write` | 新建主题，不会覆盖旧主题。 |
-| `memory_patch` | 将唯一匹配的 `old_text` 换成 `new_text`，可同时更新摘要。 |
-| `memory_delete` | 显式删除指定主题。 |
-| `memory_search` | 在全局或当前项目查主题，支持中文短词和中英混写。 |
-| `session_search` | 在本地查过去的 Pi 对话。 |
+| `memory_read` | 读取全局或当前项目中的一份完整主题。 |
+| `memory_write` | 新建主题，不覆盖已有文件。 |
+| `memory_patch` | 替换唯一精确匹配的 `old_text` 片段，也可更新摘要。 |
+| `memory_delete` | 用户授权后删除指定主题。 |
+| `memory_search` | 按关键词搜索全局和当前项目主题，支持中文短词。搜空时会说明实际范围。 |
+| `session_search` | 查本机过去的 Pi 会话，按模式返回文本片段或 JSONL 行号范围。 |
 
-默认的会话搜索会返回 SQLite 索引里的文本片段。可以用 `/memory-index-sessions` 补建索引；想改为直接返回 JSONL 的行号范围，在 `config.json` 写 `{"sessionSearch":{"variant":"anchors"}}`。`anchors` 模式不建数据库；两个模式都支持 `PI_CODING_AGENT_SESSION_DIR`。
+### 斜杠命令
 
-## 手动审阅记忆（v1.5 开发中）
+| 命令 | 用途 |
+| --- | --- |
+| `/memory-pin` | 管理 `STANDING.md` 中的用户置顶规则；`--project` 选当前项目。支持 `list`、`remove <编号>`、`clear`。 |
+| `/memory-dream` | 审阅当前项目；`--global` 只取当前启动目录的会话。`--dry-run` 本地试扫，`--mark` 将已完成的批次标为已审。 |
+| `/memory-index-sessions` | 在默认搜索模式下，把现有 Pi 会话导入本机 SQLite 搜索索引。 |
 
-已发布的 v1.0.0 不含 `/memory-dream`。在本开发分支试用时：
+## 存储结构与边界
 
-1. 在任意会话运行 `/memory-dream --dry-run`，本地查看候选数量、JSONL 物理行号范围和证据体量；不发模型、不写游标。
-2. 用 `/new` 开空会话，再运行 `/memory-dream`。它将当前项目的有限历史和记忆交给 Pi 当前选中的模型，提案轮拦住所有模型工具。`--global` 只收当前启动目录的会话，建议从非仓库目录启动；本地预览里可检查、脱敏，保存才发送，取消则不发送。
-3. 若要采纳，回复编号，例如 `执行 1、3`。本轮只允许在原作用域执行选中的主题动作。`pin-candidate` 只供参考，如需置顶请自己用 `/memory-pin`。
-4. 审完后在原审阅会话运行 `/memory-dream --mark`（全局用 `/memory-dream --global --mark`）。它只将这份已完成提案冻结的行号写入该作用域的 `dream-cursor.json`；即使一项都不采纳，也可显式标为已审。试扫、中止和无效提案不能标记。
+存储路径是 `$PI_CODING_AGENT_DIR/pi-claude-memory/`（默认 `~/.pi/agent/pi-claude-memory/`）：
 
-首次按文件最近 14 天是否有改动筛选，期间恢复的旧会话也能入选。之后没审完的行不会随时间过期，只推进到本批已经审过的连续物理行。每批最多 8 个会话；含记忆快照的证据总量不超过 60,000 字符。Dream 审阅会话不会再被采集，项目 Git 历史仅供核验，不参与游标。
+```text
+pi-claude-memory/
+├── config.json               # 可选配置
+├── global/
+│   ├── MEMORY.md             # 自动生成的主题目录
+│   ├── STANDING.md           # 用户置顶规则
+│   ├── topics/<slug>.md      # 主题真源
+│   └── dream-cursor.json     # --mark 才写入
+├── projects/<project-id>/    # 同样的文件，仅归本项目
+└── sessions.db               # 可重建的 SQLite 会话索引（默认模式）
+```
 
-## 开发和项目历史
+- **预算：**每个作用域最多 30 个主题，单个新主题正文最多 4,000 字符，目录最多 100 行 / 3,000 字符。未列入目录的主题仍可搜索。
+- **项目归属：**按启动目录对应的规范化 Git 仓库根路径确定。关联 worktree 共享，同名不同根的仓库隔离；非 Git 项目按真实工作目录区分，用户主目录和文件系统根目录没有项目作用域。工具里 `cd` 不会把中枢目录的记忆切到另一个仓库；需要目标仓库的记忆时，从该仓库启动 Pi。
+- **审阅范围：**全局审阅也只收与启动目录一致的会话；整理通用偏好时，建议从非仓库目录启动 Pi。单批最多 8 个会话，含记忆快照共 60,000 字符。首次按最近 14 天是否修改文件筛选，后续未审完的范围不自动过期。`--mark` 只推进冻结的物理行，Dream 审阅会话不参与后续采集。
+- **会话搜索：**想直接返回 JSONL 行号范围而不是 SQLite 片段，在 `config.json` 设为 `{"sessionSearch":{"variant":"anchors"}}`。此模式不建会话索引，也不注册 `/memory-index-sessions`。两种模式都支持 `PI_CODING_AGENT_SESSION_DIR`；不自动导入 Hermes 数据。
 
-GitHub Actions 在 Linux 和 Windows 上跑类型检查、测试和 npm 打包预检，不会自动发布。
+## 开发与致谢
 
-`PLAN.md` 是这份 fork 的计划；[CHANGELOG.md](./CHANGELOG.md) 记录自己的版本变化。[v1 验收说明](https://github.com/joshua-zyy/pi-claude-memory/blob/main/docs/v1-validation.md) 列出了验收标准。上游 Hermes 的计划和变更日志保留在 `docs/upstream/`，旧版分期文档也只作为历史参考。
+测试需要 Git。在本仓库根目录运行以下命令；从源码启动时，请使用未安装这两个记忆插件的隔离 Pi 配置：
+
+```bash
+npm ci --ignore-scripts
+npm run check
+npm test
+npm pack --dry-run --ignore-scripts --offline
+pi -e ./src/index.ts
+```
+
+GitHub Actions 在 Linux 和 Windows 上跑类型检查、测试和打包预检，不会发布。版本记录见 [CHANGELOG.md](./CHANGELOG.md)。
+
+感谢上游项目 [chandra447/pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory)。本项目是独立分支，采用 [MIT 协议](./LICENSE)。
