@@ -30,14 +30,14 @@
 Bash:
 
 ```bash
-npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.1.0
+npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.2.0
 ```
 
 PowerShell:
 
 ```powershell
 $env:npm_config_ignore_scripts = 'true'
-pi install npm:@joshua-zyy/pi-claude-memory@1.1.0
+pi install npm:@joshua-zyy/pi-claude-memory@1.2.0
 Remove-Item Env:npm_config_ignore_scripts
 ```
 
