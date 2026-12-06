@@ -2,11 +2,14 @@
 
 This file records changes to the Pi Claude Memory fork. For previous Hermes releases, see the [upstream changelog](docs/upstream/CHANGELOG.md) in the repository.
 
-## [Unreleased]
+## [1.1.0]
 
 ### Added
 
-- Manual `/memory-dream` for bounded, source-cited memory proposals in an empty review session, with tools blocked until explicit approval, a local dry run, a global send preview, and explicit marking of frozen JSONL line ranges.
+- Manual `/memory-dream` produces source-cited proposals in an empty review session. `--dry-run` reports candidate counts, line ranges, and evidence size without calling the model.
+- Incremental review uses physical JSONL line numbers. `--mark` commits only the frozen ranges from a completed proposal, leaving unread lines for a later batch.
+- Tool guards block every model tool during proposals. Explicit approval allows only the selected topic actions in the original scope; a failed write can be retried without allowing duplicate successful writes.
+- Global review uses sessions from the launch directory only. Review, redact, or remove evidence lines in a local preview before sending them to the active model; removed lines can no longer be cited.
 
 ## [1.0.0]
 
