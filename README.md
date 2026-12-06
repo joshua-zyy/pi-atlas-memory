@@ -9,21 +9,21 @@ Claude Code–style topic memory for [Pi](https://pi.dev), built as an independe
 - **Repository isolation.** Two repositories with the same name do not share memory; linked worktrees of one repository do.
 - **No background learning.** `session_search` can find past Pi conversations without turning work updates into permanent notes. There is no Dreaming, automatic migration, or change to Pi compaction in v1.
 
-## Install the Beta
+## Install v1.0.0
 
 Requires Pi 1.7+ and Node 22.19+. Use a separate Pi profile by setting `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` before installing and starting Pi. Do not load this extension and Hermes together: both register some of the same tool names.
 
-Once the Beta is on npm, install the pinned version from Bash:
+Once v1.0.0 is on npm, install this stable release from Bash:
 
 ```sh
-npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.0.0-beta.1
+npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.0.0
 ```
 
 On Windows PowerShell, run in a separate terminal:
 
 ```powershell
 $env:npm_config_ignore_scripts = 'true'
-pi install npm:@joshua-zyy/pi-claude-memory@1.0.0-beta.1
+pi install npm:@joshua-zyy/pi-claude-memory@1.0.0
 Remove-Item Env:npm_config_ignore_scripts
 ```
 

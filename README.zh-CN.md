@@ -9,21 +9,21 @@
 - **按仓库隔离。** 同名的不同仓库不共享记忆；同一仓库的关联 worktree 共用记忆。
 - **不后台自动写记忆。** `session_search` 用来翻过往对话，不会把任务进度自动写成长久记忆。v1 不含 Dreaming 或自动迁移，也不修改 Pi 的上下文压缩逻辑。
 
-## 安装 Beta
+## 安装 v1.0.0 正式版
 
 需要 Pi 1.7+ 和 Node 22.19+。安装和启动前，用 `PI_CODING_AGENT_DIR` 和 `PI_CODING_AGENT_SESSION_DIR` 配置一套独立的 Pi 环境。不要和 Hermes 同时加载：两个插件有同名工具。
 
-Beta 上架 npm 后，Bash 用户可以安装指定版本：
+v1.0.0 上架 npm 后，在 Bash 中安装此正式版：
 
 ```sh
-npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.0.0-beta.1
+npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory@1.0.0
 ```
 
 Windows PowerShell 用户在单独的终端里运行：
 
 ```powershell
 $env:npm_config_ignore_scripts = 'true'
-pi install npm:@joshua-zyy/pi-claude-memory@1.0.0-beta.1
+pi install npm:@joshua-zyy/pi-claude-memory@1.0.0
 Remove-Item Env:npm_config_ignore_scripts
 ```
 

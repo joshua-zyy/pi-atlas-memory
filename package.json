@@ -1,6 +1,6 @@
 {
   "name": "@joshua-zyy/pi-claude-memory",
-  "version": "1.0.0-beta.1",
+  "version": "1.0.0",
   "description": "Two-level Markdown memory for Pi with exact topic edits and local session search.",
   "type": "module",
   "main": "src/index.ts",
@@ -31,7 +31,7 @@
   "license": "MIT",
   "publishConfig": {
     "access": "public",
-    "tag": "beta"
+    "tag": "latest"
   },
   "repository": {
     "type": "git",

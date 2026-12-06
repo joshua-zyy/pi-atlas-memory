@@ -2,6 +2,14 @@
 
 This file records changes to the Pi Claude Memory fork. For previous Hermes releases, see the [upstream changelog](docs/upstream/CHANGELOG.md) in the repository.
 
+## [1.0.0]
+
+First stable release of the independent fork.
+
+### Changed
+
+- When no topics match, `memory_search` reports which scopes it searched. If it searched project memory, it shows the project ID and working directory and explains how to search another repository's memory. Scope selection and ranking are unchanged.
+
 ## [1.0.0-beta.1]
 
 First independent Beta candidate.
