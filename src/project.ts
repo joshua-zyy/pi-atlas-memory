@@ -11,7 +11,7 @@ function readOptional(file: string): string | undefined {
 }
 
 // Read the same commondir marker as git rev-parse --git-common-dir, without spawning git.
-function repositoryRoot(cwd: string): string {
+export function repositoryRoot(cwd: string): string | undefined {
   for (let dir = cwd; ; dir = path.dirname(dir)) {
     const dotGit = path.join(dir, ".git");
     const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
@@ -25,14 +25,14 @@ function repositoryRoot(cwd: string): string {
       const shared = fs.realpathSync.native(path.resolve(gitDir, common));
       return path.basename(shared) === ".git" ? path.dirname(shared) : shared;
     }
-    if (dir === path.dirname(dir)) return cwd;
+    if (dir === path.dirname(dir)) return;
   }
 }
 
 export function projectId(cwd: string): string | undefined {
   const dir = fs.realpathSync.native(cwd);
   if (dir === fs.realpathSync.native(os.homedir()) || dir === path.dirname(dir)) return;
-  const root = fs.realpathSync.native(repositoryRoot(dir));
+  const root = fs.realpathSync.native(repositoryRoot(dir) ?? dir);
   const identity = process.platform === "win32" ? root.toLowerCase() : root;
   const name = path.basename(identity).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48);
   return `${name || "project"}-${createHash("sha256").update(identity).digest("hex").slice(0, 8)}`;

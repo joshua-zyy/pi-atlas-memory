@@ -24,7 +24,7 @@ function checkSummary(summary: string): string {
   return summary.trim();
 }
 
-async function optionalFile(file: string): Promise<string | undefined> {
+export async function optionalFile(file: string): Promise<string | undefined> {
   try {
     const stat = await fs.lstat(file);
     if (!stat.isFile()) throw new Error(`Not a regular memory file: ${file}`);
@@ -34,7 +34,7 @@ async function optionalFile(file: string): Promise<string | undefined> {
   }
 }
 
-async function atomicWrite(file: string, text: string): Promise<void> {
+export async function atomicWrite(file: string, text: string): Promise<void> {
   const dir = await fs.mkdtemp(path.join(path.dirname(file), ".tmp-topic-"));
   const temp = path.join(dir, "write.tmp");
   try {
@@ -59,7 +59,7 @@ function formatIndex(topics: Topic[]): string {
     lines.push(line);
     chars += line.length + 1;
   }
-  return lines.join("\n") + "\n";
+  return `${lines.join("\n")}\n`;
 }
 
 export function searchTerms(query: string): string[] {
@@ -84,7 +84,7 @@ export class TopicStore {
     this.topicsDir = path.join(dir, "topics");
   }
 
-  private file(slug: string): string { return path.join(this.topicsDir, slug + ".md"); }
+  private file(slug: string): string { return path.join(this.topicsDir, `${slug}.md`); }
 
   private async slugs(): Promise<string[]> {
     try {

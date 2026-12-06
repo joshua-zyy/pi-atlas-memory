@@ -45,7 +45,7 @@ interface JsonlEntry {
 /**
  * Extract text content from a message's content array.
  */
-function extractTextContent(content: unknown): string {
+export function extractTextContent(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
 
