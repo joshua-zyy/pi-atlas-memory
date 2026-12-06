@@ -5,6 +5,7 @@ import { projectId } from "./project.js";
 import { TopicStore } from "./store/topic-store.js";
 import { StandingInstructions } from "./store/standing-instructions.js";
 import { registerStandingPinCommand } from "./handlers/standing-pin.js";
+import { registerDreamCommand } from "./handlers/dream-command.js";
 import { registerMemoryTools } from "./tools/topic-tools.js";
 import { loadSessionSearchConfig, captureMemoryPrompt } from "./prompt-context.js";
 import { DatabaseManager, DATABASE_CLOSED_MESSAGE } from "./store/db.js";
@@ -30,6 +31,7 @@ export default function memory(pi: ExtensionAPI): void {
   db.setOpenGuard(() => { if (closed) throw new Error(DATABASE_CLOSED_MESSAGE); });
 
   registerMemoryTools(pi, global, projectFor);
+  registerDreamCommand(pi, DATA_ROOT, SESSIONS_DIR);
   registerStandingPinCommand(pi, standing, cwd => {
     const project = projectFor(cwd)?.store;
     return project && new StandingInstructions(project.standingFile);

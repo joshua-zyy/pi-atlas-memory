@@ -7,7 +7,7 @@ Claude Code–style topic memory for [Pi](https://pi.dev), built as an independe
 - **Two short indexes.** Pi sees separate global and project topic summaries, then reads the matching Markdown file instead of loading every note.
 - **Five topic tools.** Search, read, create, patch an exact fragment, or delete a topic explicitly. Creating a topic never overwrites another one.
 - **Repository isolation.** Two repositories with the same name do not share memory; linked worktrees of one repository do.
-- **No background learning.** `session_search` can find past Pi conversations without turning work updates into permanent notes. There is no Dreaming, automatic migration, or change to Pi compaction in v1.
+- **No background learning.** `session_search` can find past Pi conversations without turning work updates into permanent notes. There is no automatic memory review or migration, and no change to Pi compaction.
 
 ## Install v1.0.0
 
@@ -74,6 +74,17 @@ Only users should author `STANDING.md`: use `/memory-pin <rule>` for global rule
 | `session_search` | Search past Pi sessions locally. |
 
 The default session search returns SQLite-indexed text snippets. Use `/memory-index-sessions` to import all available sessions. To use raw JSONL line-range anchors instead, set `{"sessionSearch":{"variant":"anchors"}}` in `config.json`. The anchor variant does not build a database. Both modes honor `PI_CODING_AGENT_SESSION_DIR`.
+
+## Manual memory review (v1.5 development)
+
+The published v1.0.0 does not include `/memory-dream`. To try it from this development branch:
+
+1. Run `/memory-dream --dry-run` in any session to see the local candidate counts, physical JSONL line ranges, and evidence size. It sends nothing to the model and saves no cursor.
+2. Open an empty session with `/new`, then run `/memory-dream`. It sends a bounded package of the current project's history and memory to Pi's selected model. All model tools are blocked during the proposal. For `--global`, only sessions from the exact launch directory are eligible. Start from a non-repository directory and inspect or redact the local preview before saving it to send. Cancel to keep it local.
+3. If you want to apply topic proposals, reply with their numbers, e.g. `apply 1,3`. Only the selected topic actions in the original scope are allowed for that reply. A `pin-candidate` is advisory; use `/memory-pin` yourself if desired.
+4. When finished reviewing, run `/memory-dream --mark` (or `/memory-dream --global --mark`) in that review session. It commits only that completed batch's frozen ranges to the scope's `dream-cursor.json`, including when you accept no changes. Dry runs, aborted runs, and invalid proposals cannot be marked.
+
+The first scan considers files modified in the last 14 days, including older sessions resumed during that window. Unreviewed lines remain eligible after that window; the cursor only advances through contiguous physical lines included in a reviewed batch. A batch includes up to eight sessions and 60,000 characters including the memory snapshot. Review sessions are excluded from future Dream scans, and project Git history is reference only.
 
 ## Development and project history
 

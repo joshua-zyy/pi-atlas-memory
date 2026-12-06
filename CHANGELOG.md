@@ -2,6 +2,12 @@
 
 This file records changes to the Pi Claude Memory fork. For previous Hermes releases, see the [upstream changelog](docs/upstream/CHANGELOG.md) in the repository.
 
+## [Unreleased]
+
+### Added
+
+- Manual `/memory-dream` for bounded, source-cited memory proposals in an empty review session, with tools blocked until explicit approval, a local dry run, a global send preview, and explicit marking of frozen JSONL line ranges.
+
 ## [1.0.0]
 
 First stable release of the independent fork.
