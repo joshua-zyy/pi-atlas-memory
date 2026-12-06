@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
+import type { MemoryHistory } from "./memory-history.js";
 import { atomicWrite, optionalFile } from "./topic-store.js";
 
 export const DREAM_REVIEW_ENTRY = "pi-claude-memory-dream-review";
@@ -44,15 +45,17 @@ export async function readDreamCursor(scopeDir: string, since: number): Promise<
   return { base, since: cursor.since, files: cursor.files };
 }
 
-export async function markDreamCheckpoint(scopeDir: string, checkpoint: DreamCheckpoint): Promise<void> {
+export async function markDreamCheckpoint(scopeDir: string, checkpoint: DreamCheckpoint, history?: MemoryHistory): Promise<void> {
   if (!validCursor(checkpoint) || !Object.keys(checkpoint.files).length) throw new Error("No valid frozen Dream batch to mark.");
-  await fs.mkdir(scopeDir, { recursive: true });
   const file = cursorPath(scopeDir);
-  // Reuse the mutation lock for compare-and-replace. Only JSON stores the cursor.
-  await withMarkdownMutationLock(file, async () => {
-    const current = await readDreamCursor(scopeDir, checkpoint.since);
-    if (current.base !== checkpoint.base) throw new Error("The Dream cursor changed. Start a new review instead of marking a stale batch.");
-    const data = { updatedAt: new Date().toISOString(), since: checkpoint.since, files: { ...current.files, ...checkpoint.files } };
-    await atomicWrite(file, `${JSON.stringify(data, null, 2)}\n`);
-  });
+  const write = async () => {
+    await fs.mkdir(scopeDir, { recursive: true });
+    await withMarkdownMutationLock(file, async () => {
+      const current = await readDreamCursor(scopeDir, checkpoint.since);
+      if (current.base !== checkpoint.base) throw new Error("The Dream cursor changed. Start a new review instead of marking a stale batch.");
+      const data = { updatedAt: new Date().toISOString(), since: checkpoint.since, files: { ...current.files, ...checkpoint.files } };
+      await atomicWrite(file, `${JSON.stringify(data, null, 2)}\n`);
+    });
+  };
+  await (history ? history.mutate(file, "mark", write) : write());
 }

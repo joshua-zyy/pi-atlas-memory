@@ -120,6 +120,13 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
    /memory-dream --global --dry-run
    ```
 
+### 本地历史与引用巡检（v1.2）
+
+- 运行 `/memory-history init` 并确认后，才会把现有全局和项目主题、`STANDING.md`、Dream 游标纳入本地 Git 基线。非交互客户端可用 `init --confirm` 明确同意。默认关闭，不配置远端、不新增自建服务。删除后的文字可能仍留在本地历史里；这不是异地备份。不追踪生成的 `MEMORY.md`、配置、数据库和锁文件。
+- 用 `/memory-undo --list` 看最近 10 次提交，用 `/memory-undo <sha>` 定向撤销。撤销会重建受影响的目录，但不会回滚 Dream 游标。基线、撤销提交和已撤销的提交不能再次撤销。记忆仓有未提交改动时停止写入和撤销，冲突也会中止撤销。如果提示「已写入但未入历史」，先在记忆仓查看 `git status` 和差异，明确处理遗留改动后再继续。
+- `/memory-check` 只读巡检**当前 worktree** 的项目主题，不去检查共享这份记忆的其他检出。文件路径可以用 `./path` 明确从仓库根开始；普通 `npm run <name>` 只核对非 workspace 仓库的根 `package.json`。跳过作用域不清的子包路径或脚本、被忽略的文件、生成物、稀疏检出省略的文件和子模块。报告只说「当前检出未找到」，不改主题或提示词，也不调模型。
+- 本地历史需要 `PATH` 上有 Git；巡检也需要 Git 来识别缺失路径是否被忽略。没装 Git 时，未开启历史的 Markdown 记忆照常使用，手动 Dream 只跳过 Git 参照。如果已开启历史，恢复 Git 后再写入。
+
 ## 工具与命令速查
 
 ### 模型工具
@@ -140,6 +147,9 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 | `/memory-pin` | 管理 `STANDING.md` 中的用户置顶规则；`--project` 选当前项目。支持 `list`、`remove <编号>`、`clear`。 |
 | `/memory-dream` | 审阅当前项目；`--global` 只取当前启动目录的会话。`--dry-run` 本地试扫，`--mark` 将已完成的批次标为已审。 |
 | `/memory-index-sessions` | 在默认搜索模式下，把现有 Pi 会话导入本机 SQLite 搜索索引。 |
+| `/memory-history init` | 显式开启本地 Git 历史并确认基线。 |
+| `/memory-undo --list` · `/memory-undo <sha>` | 看最近 10 次提交或定向撤销；不回滚游标。 |
+| `/memory-check` | 报告当前检出里未找到的明确项目引用。 |
 
 ## 存储结构与边界
 

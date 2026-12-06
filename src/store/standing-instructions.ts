@@ -27,6 +27,7 @@ import {
   STANDING_MAX_ENTRIES,
 } from "../constants.js";
 import { scanContent } from "./content-scanner.js";
+import type { MemoryHistory } from "./memory-history.js";
 import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
 
 export interface StandingInstructionResult {
@@ -52,6 +53,7 @@ export class StandingInstructions {
     private readonly maxEntries: number = STANDING_MAX_ENTRIES,
     private readonly maxChars: number = STANDING_MAX_CHARS,
     private readonly legacyFilePath?: string,
+    private readonly history?: MemoryHistory,
   ) {}
 
   getFilePath(): string {
@@ -203,9 +205,9 @@ export class StandingInstructions {
   private async mutate(
     change: (current: string[]) => { next?: string[]; message?: string; error?: string },
   ): Promise<StandingInstructionResult> {
-    await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-    try {
-      return await withMarkdownMutationLock(this.filePath, async () => {
+    const write = async (): Promise<StandingInstructionResult> => {
+      await fs.mkdir(path.dirname(this.filePath), { recursive: true });
+      return withMarkdownMutationLock(this.filePath, async () => {
         await this.load();
         const outcome = change(this.instructions);
         if (outcome.error || !outcome.next) {
@@ -215,6 +217,9 @@ export class StandingInstructions {
         this.instructions = outcome.next;
         return { success: true, message: outcome.message, instructions: this.list() };
       });
+    };
+    try {
+      return await (this.history ? this.history.mutate(this.filePath, "pin", write) : write());
     } catch (error) {
       return { success: false, error: `Could not update standing instructions: ${String(error).slice(0, 200)}` };
     }

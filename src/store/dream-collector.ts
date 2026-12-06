@@ -79,7 +79,7 @@ function gitFacts(target: DreamTarget): string {
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
-    if (String((error as { stderr?: string }).stderr).includes("does not have any commits yet")) return "";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || String((error as { stderr?: string }).stderr).includes("does not have any commits yet")) return "";
     throw error;
   }
 }

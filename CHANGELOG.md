@@ -2,6 +2,12 @@
 
 This file records changes to the Pi Claude Memory fork. For previous Hermes releases, see the [upstream changelog](docs/upstream/CHANGELOG.md) in the repository.
 
+## [Unreleased]
+
+- Opt-in local Git history records topic, standing-instruction, and Dream cursor writes. `/memory-undo` lists history or reverses an exact commit without rewinding Dream cursors.
+- Read-only `/memory-check` reports literal project references not found in the current worktree. It does not change the memory prompt or call a model.
+- Manual Dream omits Git evidence when Git is not installed and still collects eligible sessions.
+
 ## [1.1.0]
 
 ### Added

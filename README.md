@@ -120,6 +120,13 @@ A verified global review, with session IDs anonymized:
    /memory-dream --global --dry-run
    ```
 
+### Local history and reference checks (v1.2)
+
+- Run `/memory-history init` and approve the prompt to record the existing global and project topics, `STANDING.md`, and Dream cursors in a local Git baseline. For a non-interactive client, use `init --confirm` to approve explicitly. History is off by default. There is no remote and no new service to run. Deleted text can remain in local history; this is not an off-device backup. The generated `MEMORY.md`, configuration, databases, and lock files are not tracked.
+- Run `/memory-undo --list` for the last 10 entries and `/memory-undo <sha>` to reverse a specific change. It rebuilds the affected indexes and never rewinds Dream cursors. The baseline, earlier undo commits, and already undone commits cannot be undone. A dirty memory repository or conflicting change blocks undo; a dirty repository also blocks new history-enabled writes. If a write is saved but not recorded, review `git status` and the diff in the memory directory, then resolve those changes explicitly before retrying.
+- Run `/memory-check` for a local, read-only check of backticked project references in the **current worktree**, not in another checkout that shares its memory. Use `./path` for repository-root-relative files. It checks plain `npm run <name>` against the root `package.json` in non-workspace repositories; ambiguous workspace paths and scripts, ignored or generated files, sparse paths, and submodules are skipped. The report only says what is not found in this checkout. It does not change notes or the prompt, and does not call a model.
+- Git must be on `PATH` to use history or to verify ignored paths in `/memory-check`. Without Git, normal Markdown memory works when history is off, and manual Dream still works without its Git evidence. If history is already enabled, restore Git before making more writes.
+
 ## Tools & Commands Reference
 
 ### Model tools
@@ -140,6 +147,9 @@ A verified global review, with session IDs anonymized:
 | `/memory-pin` | Manage user-authored pins in `STANDING.md`; `--project` selects the current project. Supports `list`, `remove <n>`, and `clear`. |
 | `/memory-dream` | Review a project, or use `--global` for sessions from this launch directory. `--dry-run` previews locally; `--mark` records a completed review. |
 | `/memory-index-sessions` | Import existing Pi sessions into the local SQLite index in the default search mode. |
+| `/memory-history init` | Opt in to local Git history and confirm the baseline. |
+| `/memory-undo --list` · `/memory-undo <sha>` | Show the last 10 commits or reverse a specific memory change without rewinding cursors. |
+| `/memory-check` | Report explicit project references not found in the current checkout. |
 
 ## Storage Layout & Boundaries
 

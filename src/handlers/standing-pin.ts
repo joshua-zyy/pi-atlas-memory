@@ -52,7 +52,7 @@ function formatList(store: StandingInstructions, project: boolean): string[] {
 }
 
 export function registerStandingPinCommand(
-  pi: ExtensionAPI,
+  pi: Pick<ExtensionAPI, "registerCommand">,
   global: StandingInstructions,
   projectFor: (cwd: string) => StandingInstructions | undefined,
 ): void {
@@ -75,13 +75,12 @@ export function registerStandingPinCommand(
         ctx.ui.notify("There is no project here; omit --project to manage global rules.", "warning");
         return;
       }
-      if (!store.isLoaded()) await store.load();
-
       const input = raw.replace(PROJECT_PREFIX, "");
       const [head, ...rest] = input.split(/\s+/);
       const subcommand = head?.toLowerCase();
 
       if (input === "" || subcommand === "list") {
+        await store.load();
         ctx.ui.notify(formatList(store, project).join("\n"), "info");
         return;
       }

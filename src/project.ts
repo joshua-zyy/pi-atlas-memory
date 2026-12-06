@@ -10,23 +10,28 @@ function readOptional(file: string): string | undefined {
   }
 }
 
-// Read the same commondir marker as git rev-parse --git-common-dir, without spawning git.
-export function repositoryRoot(cwd: string): string | undefined {
+// The checked-out files are in the nearest worktree, even when memory is shared.
+export function checkoutRoot(cwd: string): string | undefined {
   for (let dir = cwd; ; dir = path.dirname(dir)) {
-    const dotGit = path.join(dir, ".git");
-    const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
-    if (stat?.isDirectory()) return dir;
-    if (stat?.isFile()) {
-      const marker = /^gitdir:\s*(.+)$/m.exec(readOptional(dotGit) ?? "");
-      if (!marker) return dir;
-      const gitDir = path.resolve(dir, marker[1].trim());
-      const common = readOptional(path.join(gitDir, "commondir"))?.trim();
-      if (!common) return dir;
-      const shared = fs.realpathSync.native(path.resolve(gitDir, common));
-      return path.basename(shared) === ".git" ? path.dirname(shared) : shared;
-    }
+    const stat = fs.statSync(path.join(dir, ".git"), { throwIfNoEntry: false });
+    if (stat?.isDirectory() || stat?.isFile()) return dir;
     if (dir === path.dirname(dir)) return;
   }
+}
+
+// Read the same commondir marker as git rev-parse --git-common-dir, without spawning git.
+export function repositoryRoot(cwd: string): string | undefined {
+  const dir = checkoutRoot(cwd);
+  if (!dir) return;
+  const dotGit = path.join(dir, ".git");
+  if (!fs.statSync(dotGit).isFile()) return dir;
+  const marker = /^gitdir:\s*(.+)$/m.exec(readOptional(dotGit) ?? "");
+  if (!marker) return dir;
+  const gitDir = path.resolve(dir, marker[1].trim());
+  const common = readOptional(path.join(gitDir, "commondir"))?.trim();
+  if (!common) return dir;
+  const shared = fs.realpathSync.native(path.resolve(gitDir, common));
+  return path.basename(shared) === ".git" ? path.dirname(shared) : shared;
 }
 
 export function projectId(cwd: string): string | undefined {

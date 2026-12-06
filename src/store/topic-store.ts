@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { scanContent } from "./content-scanner.js";
+import type { MemoryHistory } from "./memory-history.js";
 import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
 
 const SLUG = /^(?=.{1,80}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -78,7 +79,7 @@ export class TopicStore {
   private readonly indexFile: string;
   private readonly topicsDir: string;
 
-  constructor(dir: string) {
+  constructor(dir: string, private readonly history?: MemoryHistory) {
     this.standingFile = path.join(dir, "STANDING.md");
     this.indexFile = path.join(dir, "MEMORY.md");
     this.topicsDir = path.join(dir, "topics");
@@ -134,12 +135,15 @@ export class TopicStore {
     throw new Error(`Topic "${slug}" not found. Available: ${slugs.join(", ") || "(none)"}.`);
   }
 
-  private async mutate(fn: () => Promise<void>): Promise<void> {
-    await fs.mkdir(this.topicsDir, { recursive: true });
-    await withMarkdownMutationLock(this.indexFile, async () => {
-      await fn();
-      await atomicWrite(this.indexFile, formatIndex(await this.topics()));
-    });
+  private async mutate(slug: string, action: string, fn: () => Promise<void>): Promise<void> {
+    const write = async () => {
+      await fs.mkdir(this.topicsDir, { recursive: true });
+      await withMarkdownMutationLock(this.indexFile, async () => {
+        await fn();
+        await atomicWrite(this.indexFile, formatIndex(await this.topics()));
+      });
+    };
+    return this.history ? this.history.mutate(this.file(slug), action, write) : write();
   }
 
   private async save(slug: string, summary: string, content: string, eol = "\n"): Promise<void> {
@@ -153,7 +157,7 @@ export class TopicStore {
 
   async create(input: string, summary: string, content: string): Promise<string> {
     const slug = topicSlug(input);
-    await this.mutate(async () => {
+    await this.mutate(slug, "write", async () => {
       if (await optionalFile(this.file(slug)) !== undefined) throw new Error("Topic already exists; use memory_read and memory_patch.");
       const count = (await this.slugs()).length;
       if (count >= 30) throw new Error("Scope has 30 topics. Update or remove an existing topic first.");
@@ -166,7 +170,7 @@ export class TopicStore {
   async patch(input: string, oldText: string, newText: string, summary?: string): Promise<string> {
     const slug = topicSlug(input);
     if (!oldText) throw new Error("old_text is required.");
-    await this.mutate(async () => {
+    await this.mutate(slug, "patch", async () => {
       const topic = await this.load(slug);
       if (!topic) throw new Error("Topic not found; use memory_read to list topics.");
       const eol = topic.raw.startsWith("---\r\n") ? "\r\n" : "\n";
@@ -185,7 +189,7 @@ export class TopicStore {
 
   async delete(input: string): Promise<string> {
     const slug = topicSlug(input);
-    await this.mutate(async () => {
+    await this.mutate(slug, "delete", async () => {
       try { await fs.unlink(this.file(slug)); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -193,6 +197,10 @@ export class TopicStore {
       }
     });
     return slug;
+  }
+
+  async bodies(): Promise<{ slug: string; content: string }[]> {
+    return (await this.topics()).map(({ slug, content }) => ({ slug, content }));
   }
 
   async search(terms: string[]) {

@@ -6,6 +6,9 @@ import { TopicStore } from "./store/topic-store.js";
 import { StandingInstructions } from "./store/standing-instructions.js";
 import { registerStandingPinCommand } from "./handlers/standing-pin.js";
 import { registerDreamCommand } from "./handlers/dream-command.js";
+import { registerMemoryHistoryCommands } from "./handlers/memory-history.js";
+import { registerMemoryCheckCommand } from "./handlers/memory-check.js";
+import { MemoryHistory } from "./store/memory-history.js";
 import { registerMemoryTools } from "./tools/topic-tools.js";
 import { loadSessionSearchConfig, captureMemoryPrompt } from "./prompt-context.js";
 import { DatabaseManager, DATABASE_CLOSED_MESSAGE } from "./store/db.js";
@@ -17,11 +20,13 @@ import { registerIndexSessionsCommand } from "./handlers/index-sessions.js";
 
 export default function memory(pi: ExtensionAPI): void {
   const config = loadSessionSearchConfig(DATA_ROOT);
-  const global = new TopicStore(path.join(DATA_ROOT, "global"));
-  const standing = new StandingInstructions(global.standingFile);
+  const history = new MemoryHistory(DATA_ROOT);
+  const global = new TopicStore(path.join(DATA_ROOT, "global"), history);
+  const pins = (store: TopicStore) => new StandingInstructions(store.standingFile, undefined, undefined, undefined, history);
+  const standing = pins(global);
   const projectFor = (cwd: string) => {
     const id = projectId(cwd);
-    return id ? { id, store: new TopicStore(path.join(DATA_ROOT, "projects", id)) } : undefined;
+    return id ? { id, store: new TopicStore(path.join(DATA_ROOT, "projects", id), history) } : undefined;
   };
   const db = new DatabaseManager(DATA_ROOT);
   const backfill: SessionBackfillState = { inProgress: false, promise: null };
@@ -31,10 +36,12 @@ export default function memory(pi: ExtensionAPI): void {
   db.setOpenGuard(() => { if (closed) throw new Error(DATABASE_CLOSED_MESSAGE); });
 
   registerMemoryTools(pi, global, projectFor);
-  registerDreamCommand(pi, DATA_ROOT, SESSIONS_DIR);
+  registerMemoryHistoryCommands(pi, history);
+  registerMemoryCheckCommand(pi, projectFor);
+  registerDreamCommand(pi, DATA_ROOT, SESSIONS_DIR, history);
   registerStandingPinCommand(pi, standing, cwd => {
     const project = projectFor(cwd)?.store;
-    return project && new StandingInstructions(project.standingFile);
+    return project && pins(project);
   });
   registerSessionSearchTool(pi, db, config, { sessionsDir: SESSIONS_DIR, beforeSearch: () => joinSessionBackfill(backfill) });
   if (config.variant === "legacy") registerIndexSessionsCommand(pi, db, SESSIONS_DIR);

@@ -5,6 +5,7 @@ import { scanSecrets } from "../store/content-scanner.js";
 import { collectDreamBatch, DREAM_LIMIT, dreamDirectoryKey, type DreamBatch, type DreamTarget } from "../store/dream-collector.js";
 import { DREAM_PENDING_ENTRY, DREAM_REVIEW_ENTRY, markDreamCheckpoint, type DreamCheckpoint } from "../store/dream-cursor.js";
 import { extractTextContent } from "../store/session-parser.js";
+import type { MemoryHistory } from "../store/memory-history.js";
 
 const EVIDENCE = "pi-claude-memory-dream-evidence";
 const TABLE = "| No. | Action | Topic | Summary and change | Evidence |";
@@ -90,7 +91,7 @@ function transcriptAnchors(text: string): string[] {
   return [...text.matchAll(/^(\[[\w-]+:L\d+\]) (?:user|assistant): /gm)].map(match => match[1]);
 }
 
-export function registerDreamCommand(pi: ExtensionAPI, dataRoot: string, sessionsDir: string): void {
+export function registerDreamCommand(pi: ExtensionAPI, dataRoot: string, sessionsDir: string, history?: MemoryHistory): void {
   let reviewSession: string | undefined;
   let draft: { key: string; scope: DreamTarget["scope"]; batch: DreamBatch } | undefined;
   let intended: Approval | undefined;
@@ -186,7 +187,7 @@ export function registerDreamCommand(pi: ExtensionAPI, dataRoot: string, session
           ctx.ui.notify("No completed Dream batch to mark in this session and scope. A dry run cannot be marked.", "warning");
           return;
         }
-        await markDreamCheckpoint(target.dir, review.checkpoint);
+        await markDreamCheckpoint(target.dir, review.checkpoint, history);
         pi.appendEntry(DREAM_PENDING_ENTRY, null);
         ctx.ui.notify("Marked the frozen Dream batch as reviewed.", "info");
         return;
