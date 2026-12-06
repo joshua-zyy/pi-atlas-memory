@@ -12,7 +12,7 @@ const ACTIONS = ["write", "patch", "delete", "pin-candidate"] as const;
 type Action = typeof ACTIONS[number];
 interface Proposal { number: number; action: Action; topic: string }
 interface Review { key: string; scope: DreamTarget["scope"]; checkpoint: DreamCheckpoint; proposals: Proposal[] }
-interface Approval { prompt: string; scope: Review["scope"]; selected: Proposal[]; remaining: Set<number> }
+interface Approval { prompt: string; scope: Review["scope"]; selected: Proposal[]; remaining: Map<number, string | undefined> }
 
 function resolveTarget(dataRoot: string, cwd: string, global: boolean): DreamTarget | undefined {
   if (global) return { scope: "global", cwd, dir: path.join(dataRoot, "global") };
@@ -42,23 +42,36 @@ function instructions(scope: DreamTarget["scope"]): string {
   ].join("\n");
 }
 
+function stripInlineCode(cell: string): string {
+  return cell.replace(/^(`+)([^`]+)\1$/, "$2").trim();
+}
+
+function normalizeTopic(topic: string): string {
+  return topic.trim().toLowerCase().replace(/\.md$/, "");
+}
+
 function parseProposals(text: string, anchors: string[]): Proposal[] | undefined {
-  const [heading, rule, ...rows] = text.trim().split(/\r?\n/);
-  if (text.trim() === "No suggested changes." || text.trim() === "无建议变更") return [];
-  if (heading !== TABLE || !/^\|(?:\s*---+\s*\|){5}$/.test(rule ?? "") || !rows.length) return;
+  if (/^(?:No suggested changes|无建议变更)[.。]?$/.test(text.trim())) return [];
+  const lines = text.split(/\r?\n/).map(line => line.trim());
+  const heading = lines.indexOf(TABLE);
+  if (heading < 0 || !/^\|(?:\s*:?-{3,}:?\s*\|){5}$/.test(lines[heading + 1] ?? "")) return;
   const available = new Set(anchors);
   const result: Proposal[] = [];
-  for (const line of rows) {
-    const [start, no, action, topic, summary, evidence, end, ...extra] = line.split("|").map(cell => cell.trim());
+  for (const line of lines.slice(heading + 2)) {
+    if (!line.startsWith("|")) break;
+    const [start, no, actionCell, topicCell, summary, evidence, end, ...extra] = line.split("|").map(cell => cell.trim());
     const refs = evidence?.match(/\[[\w-]+:L\d+\]|\b[a-f0-9]{7,40}\b/g);
     if (start !== "" || end !== "" || extra.length || !/^[1-9]\d{0,3}$/.test(no ?? "")
-        || !ACTIONS.includes(action as Action) || !summary || !refs?.length || refs.some(ref => !available.has(ref))) return;
+        || !summary || !refs?.length || refs.some(ref => !available.has(ref))) return;
+    const action = stripInlineCode(actionCell) as Action;
+    const topic = normalizeTopic(stripInlineCode(topicCell));
+    if (!ACTIONS.includes(action)) return;
     if (!(action === "pin-candidate" && topic === "-") && !/^(?=.{1,80}$)[a-z0-9]+(?:-[a-z0-9]+)*$/.test(topic)) return;
     const number = Number(no);
     if (result.some(row => row.number === number)) return;
-    result.push({ number, action: action as Action, topic });
+    result.push({ number, action, topic });
   }
-  return result;
+  return result.length ? result : undefined;
 }
 
 function describe(target: DreamTarget, batch: DreamBatch): string {
@@ -103,7 +116,7 @@ export function registerDreamCommand(pi: ExtensionAPI, dataRoot: string, session
       ctx.ui.notify("Choose listed topic action numbers in the original review scope. Pin candidates must be handled with /memory-pin.", "warning");
       return { action: "handled" };
     }
-    intended = { prompt, scope: review.scope, selected, remaining: new Set(numbers) };
+    intended = { prompt, scope: review.scope, selected, remaining: new Map(numbers.map(number => [number, undefined])) };
   });
   pi.on("before_agent_start", (event, ctx) => {
     if (!reviewSession || !reviewing(ctx)) return;
@@ -114,15 +127,26 @@ export function registerDreamCommand(pi: ExtensionAPI, dataRoot: string, session
     if (!reviewSession || !reviewing(ctx)) return;
     const approval = approved;
     const input = event.input;
-    if (!draft && approval && "scope" in input && input.scope === approval.scope && "topic" in input) {
-      if (event.toolName === "memory_read" && approval.selected.some(row => row.topic === input.topic)) return;
-      const row = approval.selected.find(row => row.topic === input.topic && approval.remaining.has(row.number) && event.toolName === `memory_${row.action}`);
+    if (!draft && approval && "scope" in input && input.scope === approval.scope && "topic" in input && typeof input.topic === "string") {
+      const topic = normalizeTopic(input.topic);
+      if (event.toolName === "memory_read" && approval.selected.some(row => row.topic === topic)) return;
+      const row = approval.selected.find(row => row.topic === topic && event.toolName === `memory_${row.action}`
+        && approval.remaining.has(row.number) && approval.remaining.get(row.number) === undefined);
       if (row) {
-        approval.remaining.delete(row.number);
+        // Reserve at preflight so parallel calls cannot spend the same approval.
+        approval.remaining.set(row.number, event.toolCallId);
         return;
       }
     }
     return { block: true, terminate: true, reason: "Memory Dream blocks tools unless you explicitly approve a listed topic action in a later turn." };
+  });
+  pi.on("tool_result", (event, ctx) => {
+    if (!approved || !reviewing(ctx)) return;
+    const reservation = [...approved.remaining].find(([, callId]) => callId === event.toolCallId);
+    if (!reservation) return;
+    const [number] = reservation;
+    if (event.isError) approved.remaining.set(number, undefined);
+    else approved.remaining.delete(number);
   });
   pi.on("agent_before_settle", (event, ctx) => {
     if (!draft || !reviewing(ctx)) return;
@@ -183,17 +207,23 @@ export function registerDreamCommand(pi: ExtensionAPI, dataRoot: string, session
       const batch = await collectDreamBatch({ sessionsDir, target, currentSessionId: id, instructions: prompt });
       ctx.ui.notify(describe(target, batch), "info");
       if (dry || !batch.ranges.length) return;
-      let content = batch.text;
       if (global) {
         const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "the current model";
-        const reviewed = await ctx.ui.editor(`Review/redact global evidence. Save to send to ${model}; cancel to stay local.`, content);
+        const reviewed = await ctx.ui.editor(`Review/redact global evidence. Save to send to ${model}; cancel to stay local.`, batch.text);
         if (reviewed === undefined) return;
+        const original = new Set(transcriptAnchors(batch.text));
+        const kept = new Set(transcriptAnchors(reviewed));
         if (reviewed.length > DREAM_LIMIT || !reviewed.startsWith(`${prompt}\n`) || scanSecrets(reviewed).length
-            || transcriptAnchors(reviewed).join("\n") !== transcriptAnchors(content).join("\n")) {
-          ctx.ui.notify("Keep the instructions and line anchors, remove possible credentials, and stay within the character budget. Nothing was sent.", "warning");
+            || [...kept].some(anchor => !original.has(anchor))) {
+          ctx.ui.notify("Keep the instructions and use only original line anchors. Remove possible credentials and stay within the character budget. Nothing was sent.", "warning");
           return;
         }
-        content = reviewed;
+        if (!kept.size) {
+          ctx.ui.notify("No session evidence remains. Nothing was sent.", "info");
+          return;
+        }
+        batch.text = reviewed;
+        batch.anchors = batch.anchors.filter(anchor => kept.has(anchor));
       }
       if (!ctx.isIdle() || !empty() || ctx.sessionManager.getSessionId() !== id || targetKey(target.scope, ctx.cwd) !== key) {
         ctx.ui.notify("The session or scope changed during local review. Nothing was sent; start with /new.", "warning");
@@ -202,7 +232,7 @@ export function registerDreamCommand(pi: ExtensionAPI, dataRoot: string, session
       reviewSession = id;
       draft = { batch, key, scope: target.scope };
       pi.appendEntry(DREAM_REVIEW_ENTRY, { scope: target.scope });
-      pi.sendMessage({ customType: EVIDENCE, content, display: true }, { triggerTurn: true });
+      pi.sendMessage({ customType: EVIDENCE, content: batch.text, display: true }, { triggerTurn: true });
     },
   });
 }
