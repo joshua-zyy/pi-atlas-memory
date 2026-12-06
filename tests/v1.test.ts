@@ -79,7 +79,30 @@ test("real extension wiring: scope, mixed Top-3 recall, literal patch and frozen
       const result = await call("memory_search", { query, scope, limit: 3 });
       assert.ok(result.details.matches.some(m => m.topic === topic));
     }
-    assert.equal((await call("memory_search", { query: "构建", scope }, { ...ctx, cwd: other })).details.matches.length, 0);
+    await t.test("empty global-only search reports only global", async () => {
+      const result = await call("memory_search", { query: "认领", scope: "global" });
+      assert.deepEqual(result.details.matches, []);
+      assert.equal(result.content[0].text, "No matching topics. Searched global only.");
+    });
+    await t.test("empty search with a project reports the actual scope, project ID and cwd", async () => {
+      for (const [args, searched] of [
+        [{ query: "no-matching-topic", scope: "all" }, "global and project"],
+        [{ query: "构建", scope: "project" }, "project only"],
+      ] as const) {
+        const result = await call("memory_search", args, { ...ctx, cwd: other });
+        assert.deepEqual(result.details.matches, []);
+        const text = result.content[0].text;
+        assert.ok(text.includes(`Searched ${searched} (project ID: ${projectId(other)}; cwd: ${other}).`));
+        assert.match(text, /start Pi from the target repository directory/);
+      }
+    });
+    await t.test("empty search without a project explains why it searched only global", async () => {
+      const context = { ...ctx, cwd: path.parse(root).root };
+      const result = await call("memory_search", { query: "no-matching-topic" }, context);
+      assert.deepEqual(result.details.matches, []);
+      assert.equal(result.content[0].text, "No matching topics. Searched global only (the current directory is not bound to a project).");
+      await assert.rejects(call("memory_search", { query: "构建", scope: "project" }, context), /There is no project here/);
+    });
     assert.equal((await call("memory_search", { query: "构建", scope: "global" })).details.matches[0].scope, "global");
     await assert.rejects(call("memory_write", { scope, topic: "pr-workflow", summary: "overwrite", content: "no" }), /already exists/);
     await assert.rejects(call("memory_read", { scope, topic: "missing" }), /Available:.*pr-workflow/);

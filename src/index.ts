@@ -20,7 +20,7 @@ export default function memory(pi: ExtensionAPI): void {
   const standing = new StandingInstructions(global.standingFile);
   const projectFor = (cwd: string) => {
     const id = projectId(cwd);
-    return id ? new TopicStore(path.join(DATA_ROOT, "projects", id)) : undefined;
+    return id ? { id, store: new TopicStore(path.join(DATA_ROOT, "projects", id)) } : undefined;
   };
   const db = new DatabaseManager(DATA_ROOT);
   const backfill: SessionBackfillState = { inProgress: false, promise: null };
@@ -31,14 +31,14 @@ export default function memory(pi: ExtensionAPI): void {
 
   registerMemoryTools(pi, global, projectFor);
   registerStandingPinCommand(pi, standing, cwd => {
-    const project = projectFor(cwd);
+    const project = projectFor(cwd)?.store;
     return project && new StandingInstructions(project.standingFile);
   });
   registerSessionSearchTool(pi, db, config, { sessionsDir: SESSIONS_DIR, beforeSearch: () => joinSessionBackfill(backfill) });
   if (config.variant === "legacy") registerIndexSessionsCommand(pi, db, SESSIONS_DIR);
 
   pi.on("session_start", async (_event, ctx) => {
-    const project = projectFor(ctx.cwd);
+    const project = projectFor(ctx.cwd)?.store;
     snapshot = await captureMemoryPrompt(global, standing, project);
     if (config.variant === "legacy") {
       scheduleSessionBackfill(db, SESSIONS_DIR, {
