@@ -6,11 +6,12 @@ import { TopicStore } from "./store/topic-store.js";
 import { StandingInstructions } from "./store/standing-instructions.js";
 import { registerStandingPinCommand } from "./handlers/standing-pin.js";
 import { registerDreamCommand } from "./handlers/dream-command.js";
+import { registerAutoDream } from "./handlers/auto-dream.js";
 import { registerMemoryHistoryCommands } from "./handlers/memory-history.js";
 import { registerMemoryCheckCommand } from "./handlers/memory-check.js";
 import { MemoryHistory } from "./store/memory-history.js";
 import { registerMemoryTools } from "./tools/topic-tools.js";
-import { loadSessionSearchConfig, captureMemoryPrompt } from "./prompt-context.js";
+import { loadMemoryConfig, captureMemoryPrompt } from "./prompt-context.js";
 import { DatabaseManager, DATABASE_CLOSED_MESSAGE } from "./store/db.js";
 import { indexLiveSession } from "./store/session-indexer.js";
 import { joinSessionBackfill, scheduleSessionBackfill, type SessionBackfillState } from "./handlers/session-backfill.js";
@@ -19,7 +20,7 @@ import { registerSessionSearchTool } from "./tools/session-search-tool.js";
 import { registerIndexSessionsCommand } from "./handlers/index-sessions.js";
 
 export default function memory(pi: ExtensionAPI): void {
-  const config = loadSessionSearchConfig(DATA_ROOT);
+  const { sessionSearch: config, autoDream } = loadMemoryConfig(DATA_ROOT);
   const history = new MemoryHistory(DATA_ROOT);
   const global = new TopicStore(path.join(DATA_ROOT, "global"), history);
   const pins = (store: TopicStore) => new StandingInstructions(store.standingFile, undefined, undefined, undefined, history);
@@ -39,6 +40,7 @@ export default function memory(pi: ExtensionAPI): void {
   registerMemoryHistoryCommands(pi, history);
   registerMemoryCheckCommand(pi, projectFor);
   registerDreamCommand(pi, DATA_ROOT, SESSIONS_DIR, history);
+  registerAutoDream(pi, DATA_ROOT, SESSIONS_DIR, history, autoDream);
   registerStandingPinCommand(pi, standing, cwd => {
     const project = projectFor(cwd)?.store;
     return project && pins(project);

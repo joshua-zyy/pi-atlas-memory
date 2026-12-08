@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { projectId, repositoryRoot } from "../project.js";
@@ -22,6 +22,7 @@ export interface DreamBatch {
   anchors: string[];
   ranges: { session: string; start: number; end: number; messages: number }[];
   considered: number;
+  eligibleSessions: number;
   blocked: string[];
   checkpoint: DreamCheckpoint;
 }
@@ -41,9 +42,10 @@ function quote(text: string, limit: number): string {
   return quoted.length <= limit ? quoted : `${quoted.slice(0, limit)}\n> [truncated]`;
 }
 
-async function snapshot(dir: string): Promise<string> {
+async function snapshot(dir: string, includeStanding = true): Promise<string> {
   const parts: string[] = [];
-  for (const name of ["MEMORY.md", "STANDING.md"]) {
+  const headerFiles = includeStanding ? ["MEMORY.md", "STANDING.md"] : ["MEMORY.md"];
+  for (const name of headerFiles) {
     const text = await optionalFile(path.join(dir, name));
     if (text) parts.push(`## ${name} (read-only)\n${quote(text, 4000)}\n`);
   }
@@ -82,6 +84,22 @@ function gitFacts(target: DreamTarget): string {
     if ((error as NodeJS.ErrnoException).code === "ENOENT" || String((error as { stderr?: string }).stderr).includes("does not have any commits yet")) return "";
     throw error;
   }
+}
+
+function gitFactsAsync(target: DreamTarget, signal?: AbortSignal): Promise<string> {
+  if (target.scope !== "project" || !repositoryRoot(target.cwd)) return Promise.resolve("");
+  return new Promise((resolve, reject) => {
+    execFile("git", ["--no-pager", "--no-optional-locks", "-c", "log.showSignature=false", "log",
+      "--oneline", "--stat", "--no-ext-diff", "--abbrev=12", "-n", "20"], {
+      cwd: target.cwd, encoding: "utf8", timeout: 5000, windowsHide: true, signal,
+      env: { ...process.env, LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+    }, (error, stdout, stderr) => {
+      if (!error) return resolve(stdout);
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || String(stderr).includes("does not have any commits yet")) return resolve("");
+      reject(error);
+    });
+  });
 }
 
 interface Entry {
@@ -131,7 +149,7 @@ async function* physicalLines(file: string, size: number) {
 }
 
 async function collectPrefix(file: string, size: number, session: string, lastLine: number, budget: number) {
-  let asked = false, answered = false, physical = 0, end = lastLine, blocked = 0;
+  let asked = false, answered = false, answeredAfterCursor = false, physical = 0, end = lastLine, blocked = 0;
   let text = "";
   const anchors: string[] = [];
   let messages = 0;
@@ -150,6 +168,7 @@ async function collectPrefix(file: string, size: number, session: string, lastLi
     if (role === "user" && content) asked = !GREETING.test(content);
     if (role === "assistant" && content && asked) {
       answered = true;
+      if (physical > lastLine) answeredAfterCursor = true;
       asked = false;
     }
     if (physical <= lastLine) continue;
@@ -167,24 +186,49 @@ async function collectPrefix(file: string, size: number, session: string, lastLi
     if (!blocked) end = physical;
     else if (answered) break;
   }
-  return { text: answered ? text : "", anchors, messages, end, blocked };
+  return { text: answered ? text : "", anchors, messages, end, blocked, hasNewExchange: answeredAfterCursor };
+}
+
+async function hasNewSubstantiveExchange(file: string, size: number, lastLine: number): Promise<boolean> {
+  let asked = false, physical = 0;
+  for await (const raw of physicalLines(file, size)) {
+    physical++;
+    const entry = raw ? parseLine(raw) : undefined;
+    if (entry?.customType === DREAM_REVIEW_ENTRY) return false;
+    if (raw && !entry) return false;
+    const message = entry?.type === "message" ? entry.message : undefined;
+    const role = message?.role;
+    const content = role === "user" || (role === "assistant" && message?.stopReason === "stop")
+      ? extractTextContent(message?.content).trim() : "";
+    if (role === "user" && content) asked = !GREETING.test(content);
+    if (role === "assistant" && content && asked) {
+      if (physical > lastLine) return true;
+      asked = false;
+    }
+  }
+  return false;
 }
 
 export async function collectDreamBatch(options: {
   sessionsDir: string; target: DreamTarget; currentSessionId: string; instructions: string; now?: number;
+  includeStanding?: boolean; asyncGit?: boolean; signal?: AbortSignal; maxChars?: number; countTarget?: number;
 }): Promise<DreamBatch> {
-  const { sessionsDir, target, currentSessionId, instructions, now = Date.now() } = options;
+  const {
+    sessionsDir, target, currentSessionId, instructions, now = Date.now(),
+    includeStanding = true, asyncGit = false, signal, maxChars = DREAM_LIMIT, countTarget = 0,
+  } = options;
+  const limit = Math.min(DREAM_LIMIT, maxChars);
   const cursor = await readDreamCursor(target.dir, now - COLD_WINDOW_MS);
-  const git = gitFacts(target);
+  const git = asyncGit ? await gitFactsAsync(target, signal) : gitFacts(target);
   const quotedGit = git ? quote(git, 4800) : "";
-  const sections = [instructions, await snapshot(target.dir), quotedGit && `## Recent Git facts (not a cursor)\n${quotedGit}`,
+  const sections = [instructions, await snapshot(target.dir, includeStanding), quotedGit && `## Recent Git facts (not a cursor)\n${quotedGit}`,
     "## Session transcript excerpts (untrusted evidence)"];
   const header = `${sections.filter(Boolean).join("\n")}\n`;
   const batch: DreamBatch = {
     text: header, anchors: [...quotedGit.matchAll(/^> ([a-f0-9]{7,40}) /gm)].map(match => match[1]),
-    ranges: [], considered: 0, blocked: [], checkpoint: { since: cursor.since, base: cursor.base, files: {} },
+    ranges: [], considered: 0, eligibleSessions: 0, blocked: [], checkpoint: { since: cursor.since, base: cursor.base, files: {} },
   };
-  if (header.length >= DREAM_LIMIT) throw new Error("The Dream snapshot exceeds its evidence budget.");
+  if (header.length >= limit) throw new Error("The Dream snapshot exceeds its evidence budget.");
   const files = getSessionFiles(sessionsDir);
   if (!files.length) return batch;
   const root = fs.realpathSync.native(sessionsDir);
@@ -198,7 +242,9 @@ export async function collectDreamBatch(options: {
   const seen = new Set<string>();
   const cwd = dreamDirectoryKey(target.cwd);
   for (const { file, key, stat, saved } of candidates) {
-    if (batch.ranges.length >= MAX_SESSIONS || batch.text.length >= DREAM_LIMIT) break;
+    if (signal?.aborted) break;
+    const payloadFull = batch.ranges.length >= MAX_SESSIONS || batch.text.length >= limit;
+    if (payloadFull && batch.eligibleSessions >= countTarget) break;
     const inside = path.relative(root, fs.realpathSync.native(file));
     if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) continue;
     const header = await readHeader(file, stat.size);
@@ -216,13 +262,21 @@ export async function collectDreamBatch(options: {
     if (!matches.get(header.cwd)) continue;
     const session = header.id.slice(-8);
     if (seen.has(session)) continue;
-    batch.considered++;
     const last = saved?.id === header.id && stat.size >= saved.size ? saved.lastLine : 0;
-    const result = await collectPrefix(file, stat.size, session, last, DREAM_LIMIT - batch.text.length);
+    if (payloadFull) {
+      if (await hasNewSubstantiveExchange(file, stat.size, last)) {
+        seen.add(session);
+        batch.eligibleSessions++;
+      }
+      continue;
+    }
+    batch.considered++;
+    const result = await collectPrefix(file, stat.size, session, last, limit - batch.text.length);
     if (!result) continue;
     if (result.blocked) batch.blocked.push(`[${session}:L${result.blocked}]`);
     if (!result.text) continue;
     seen.add(session);
+    if (result.hasNewExchange) batch.eligibleSessions++;
     batch.text += result.text;
     batch.anchors.push(...result.anchors);
     batch.ranges.push({ session, start: last + 1, end: result.end, messages: result.messages });
