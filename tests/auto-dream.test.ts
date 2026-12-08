@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import {
   autoDreamStatePath,
   isProjectEligible,
+  parseAutoDreamResponse,
   registerAutoDream,
   runProjectAutoDream,
   type AutoDreamModelRef,
@@ -335,6 +336,33 @@ test("rejects error, length, empty, and toolCall responses without advancing cur
     assert.equal(outcome.status, "failed");
     assert.deepEqual((await readDreamCursor(projectDir, NOW)).files, {});
   }
+});
+
+test("parseAutoDreamResponse accepts a single JSON markdown fence but rejects surrounding prose", () => {
+  const payload = JSON.stringify({
+    operations: [{ action: "write", topic: "build-and-ci", summary: "Run checks.", content: "Run npm run check.", evidence: ["[1111aaaa:L3]"] }],
+  });
+
+  const jsonFenced = parseAutoDreamResponse(
+    { stopReason: "stop", content: [{ type: "text", text: `\`\`\`json\n${payload}\n\`\`\`` }] },
+    ["[1111aaaa:L3]"],
+  );
+  assert.equal(jsonFenced.length, 1);
+  assert.equal(jsonFenced[0].topic, "build-and-ci");
+
+  const plainFenced = parseAutoDreamResponse(
+    { stopReason: "stop", content: [{ type: "text", text: "```\r\n{\"operations\":[]}\r\n```" }] },
+    ["[1111aaaa:L3]"],
+  );
+  assert.deepEqual(plainFenced, []);
+
+  assert.throws(
+    () => parseAutoDreamResponse(
+      { stopReason: "stop", content: [{ type: "text", text: `Here is the result:\n\`\`\`json\n${payload}\n\`\`\`` }] },
+      ["[1111aaaa:L3]"],
+    ),
+    /not valid JSON/,
+  );
 });
 
 test("one failing patch aborts the entire batch; valid empty operations commits cursor only", async t => {
