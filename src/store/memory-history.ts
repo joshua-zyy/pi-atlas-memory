@@ -2,7 +2,35 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { git } from "./local-git.js";
 import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
-import { TopicStore, optionalFile } from "./topic-store.js";
+import { TopicStore, atomicWrite, optionalFile } from "./topic-store.js";
+
+export interface BatchFileWrite {
+  file: string;
+  content: string;
+}
+
+export interface BatchJournalFile {
+  path: string;
+  before: string | null;
+  after: string;
+}
+
+export interface BatchJournal {
+  version: 1;
+  baselineHead: string;
+  commitSubject: string;
+  files: BatchJournalFile[];
+}
+
+export interface CommitBatchOptions {
+  expectedHead: string;
+  journalFile: string;
+  subject: string;
+  files: BatchFileWrite[];
+  verify?: () => Promise<void>;
+}
+
+export type BatchRecoveryStatus = "none" | "cleaned" | "recovered";
 
 const SCOPES = /^(global|projects\/[a-z0-9-]+)\/(STANDING\.md|dream-cursor\.json|topics\/[a-z0-9-]+\.md)$/;
 const EXCLUDE = `/*
@@ -83,6 +111,15 @@ export class MemoryHistory {
 
   async requireGit() { await git(["--version"], { isolated: true }); }
 
+  private async currentHead(): Promise<string> {
+    return (await this.run(["rev-parse", "--verify", "HEAD"])).stdout.toString("utf8").trim();
+  }
+
+  async head(): Promise<string | undefined> {
+    if (!await this.enabled()) return undefined;
+    return this.currentHead();
+  }
+
   private async baselinePaths(): Promise<string[]> {
     const projects = (await entries(path.join(this.root, "projects"))).filter(entry => /^[a-z0-9-]+$/.test(entry.name));
     const scopes = ["global", ...projects.map(entry => `projects/${entry.name}`)];
@@ -133,6 +170,128 @@ export class MemoryHistory {
 
   private async commit(files: string[], subject: string) {
     await this.run(["commit", "--quiet", "--only", "-m", subject, "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nulData(files) });
+  }
+
+  private parseJournal(raw: string): BatchJournal {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") throw new Error("Invalid Auto-Dream recovery journal.");
+    const j = parsed as Record<string, unknown>;
+    if (j.version !== 1 || typeof j.baselineHead !== "string" || !/^[0-9a-f]{40}$/i.test(j.baselineHead)
+        || typeof j.commitSubject !== "string" || !j.commitSubject.trim()
+        || !Array.isArray(j.files) || !j.files.length) {
+      throw new Error("Invalid Auto-Dream recovery journal.");
+    }
+    const files: BatchJournalFile[] = [];
+    const seen = new Set<string>();
+    for (const item of j.files) {
+      if (!item || typeof item !== "object") throw new Error("Invalid Auto-Dream recovery journal entry.");
+      const e = item as Record<string, unknown>;
+      if (typeof e.path !== "string" || !SCOPES.test(e.path) || seen.has(e.path)
+          || (e.before !== null && typeof e.before !== "string") || typeof e.after !== "string") {
+        throw new Error("Invalid Auto-Dream recovery journal entry.");
+      }
+      seen.add(e.path);
+      files.push({ path: e.path, before: e.before, after: e.after });
+    }
+    return { version: 1, baselineHead: j.baselineHead, commitSubject: j.commitSubject, files };
+  }
+
+  private async recoverPendingBatchLocked(journalFile: string): Promise<BatchRecoveryStatus> {
+    const raw = await optionalFile(journalFile);
+    if (raw === undefined) return "none";
+    await this.requireHistory();
+    const journal = this.parseJournal(raw);
+    const head = await this.currentHead();
+    if (head !== journal.baselineHead) {
+      const { stdout } = await this.run(["log", "--format=%s", `${journal.baselineHead}..HEAD`], { accept: [128] });
+      const subjects = stdout.toString("utf8").split(/\r?\n/).filter(Boolean);
+      if (!subjects.includes(journal.commitSubject)) {
+        throw new Error("Pending Auto-Dream recovery journal does not match current memory HEAD. Review the local memory repository manually.");
+      }
+      await this.clean();
+      await fs.rm(journalFile, { force: true });
+      return "cleaned";
+    }
+    for (const entry of journal.files) {
+      await this.checkSourcePath(entry.path);
+      const current = (await optionalFile(path.join(this.root, ...entry.path.split("/")))) ?? null;
+      if (current !== entry.before && current !== entry.after) {
+        throw new Error(`Refusing to recover ${entry.path}: unexpected manual edits detected. Review the local memory repository manually.`);
+      }
+    }
+    for (const entry of journal.files) {
+      const abs = path.join(this.root, ...entry.path.split("/"));
+      if (entry.before === null) {
+        await fs.rm(abs, { force: true });
+      } else {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await atomicWrite(abs, entry.before);
+      }
+    }
+    const relSet = new Set(journal.files.map(entry => entry.path));
+    const staged = nulPaths((await this.run(["diff", "--cached", "--name-only", "-z"])).stdout).filter(file => relSet.has(file));
+    if (staged.length) {
+      await this.run(["reset", "-q", "HEAD", "--", ...staged]);
+    }
+    await this.clean();
+    await fs.rm(journalFile, { force: true });
+    return "recovered";
+  }
+
+  async recoverPendingBatch(journalFile: string): Promise<BatchRecoveryStatus> {
+    return this.locked(() => this.recoverPendingBatchLocked(journalFile));
+  }
+
+  async commitBatch(options: CommitBatchOptions): Promise<string> {
+    if (!options.files.length) throw new Error("Batch commit requires at least one file.");
+    return this.locked(async () => {
+      await this.requireHistory();
+      await this.recoverPendingBatchLocked(options.journalFile);
+      await options.verify?.();
+      await this.clean();
+      const head = await this.currentHead();
+      if (head !== options.expectedHead) {
+        throw new Error("Memory history HEAD changed during Dream; discarding stale batch.");
+      }
+      const planned: { abs: string; rel: string; content: string }[] = [];
+      const seen = new Set<string>();
+      for (const item of options.files) {
+        const rel = path.relative(this.root, item.file).split(path.sep).join("/");
+        if (!SCOPES.test(rel)) throw new Error(`Not a tracked memory source: ${rel}`);
+        if (seen.has(rel)) throw new Error(`Duplicate target in batch commit: ${rel}`);
+        seen.add(rel);
+        await this.checkSourcePath(rel);
+        planned.push({ abs: item.file, rel, content: item.content });
+      }
+      const journalFiles: BatchJournalFile[] = [];
+      for (const item of planned) {
+        const before = (await optionalFile(item.abs)) ?? null;
+        journalFiles.push({ path: item.rel, before, after: item.content });
+      }
+      const journal: BatchJournal = {
+        version: 1,
+        baselineHead: head,
+        commitSubject: options.subject,
+        files: journalFiles,
+      };
+      await fs.mkdir(path.dirname(options.journalFile), { recursive: true });
+      await atomicWrite(options.journalFile, `${JSON.stringify(journal, null, 2)}\n`);
+      const relPaths = planned.map(item => item.rel);
+      try {
+        for (const item of planned) {
+          await fs.mkdir(path.dirname(item.abs), { recursive: true });
+          await atomicWrite(item.abs, item.content);
+        }
+        await this.add(relPaths);
+        await this.commit(relPaths, options.subject);
+      } catch (error) {
+        try { await this.recoverPendingBatchLocked(options.journalFile); }
+        catch { /* Leave journal on disk for startup recovery if rollback itself fails. */ }
+        throw new Error(`Auto-Dream batch commit failed and was rolled back: ${String(error)}`, { cause: error });
+      }
+      await fs.rm(options.journalFile, { force: true });
+      return this.currentHead();
+    });
   }
 
   /** Always coordinate with init, including sessions started before history was enabled. */

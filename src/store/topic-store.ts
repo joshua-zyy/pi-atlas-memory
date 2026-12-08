@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { scanContent } from "./content-scanner.js";
-import type { MemoryHistory } from "./memory-history.js";
+import type { BatchFileWrite, MemoryHistory } from "./memory-history.js";
 import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
 
 const SLUG = /^(?=.{1,80}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -9,6 +9,10 @@ const RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
 const HEADER = /^---\r?\nsummary: (.*?)\r?\nupdated: (\d{4}-\d{2}-\d{2})\r?\n---\r?\n/;
 
 interface Topic { slug: string; summary: string; updated: string; content: string; raw: string }
+
+export type TopicBatchOperation =
+  | { action: "write"; topic: string; summary: string; content: string }
+  | { action: "patch"; topic: string; oldText: string; newText: string; summary?: string };
 
 function topicSlug(input: string): string {
   const slug = input.trim().toLowerCase().replace(/\.md$/, "").replace(/[ _]+/g, "-");
@@ -146,13 +150,54 @@ export class TopicStore {
     return this.history ? this.history.mutate(this.file(slug), action, write) : write();
   }
 
-  private async save(slug: string, summary: string, content: string, eol = "\n"): Promise<void> {
+  private formatTopic(summary: string, content: string, eol = "\n"): string {
     if (!content.trim()) throw new Error("Content cannot be empty; use memory_delete instead.");
     const normalized = checkSummary(summary);
     const blocked = scanContent(content);
     if (blocked) throw new Error(blocked);
     const header = ["---", `summary: ${JSON.stringify(normalized)}`, `updated: ${new Date().toISOString().slice(0, 10)}`, "---", ""].join(eol);
-    await atomicWrite(this.file(slug), header + content);
+    return header + content;
+  }
+
+  private async save(slug: string, summary: string, content: string, eol = "\n"): Promise<void> {
+    await atomicWrite(this.file(slug), this.formatTopic(summary, content, eol));
+  }
+
+  async planBatch(operations: TopicBatchOperation[]): Promise<BatchFileWrite[]> {
+    if (operations.length > 5) throw new Error("Auto-Dream allows at most 5 topic operations per batch.");
+    const existingSlugs = new Set(await this.slugs());
+    const seen = new Set<string>();
+    const writes: BatchFileWrite[] = [];
+    let finalCount = existingSlugs.size;
+    for (const op of operations) {
+      const slug = topicSlug(op.topic);
+      if (seen.has(slug)) throw new Error(`Duplicate topic "${slug}" in Dream batch.`);
+      seen.add(slug);
+      if (op.action === "write") {
+        if (existingSlugs.has(slug) || await optionalFile(this.file(slug)) !== undefined) {
+          throw new Error(`Topic "${slug}" already exists; use patch instead of write.`);
+        }
+        finalCount++;
+        if (finalCount > 30) throw new Error("Scope would exceed 30 topics.");
+        if (op.content.length > 4000) throw new Error("Keep topic content at or below 4,000 characters.");
+        writes.push({ file: this.file(slug), content: this.formatTopic(op.summary, op.content) });
+      } else {
+        if (!op.oldText) throw new Error("old_text is required.");
+        const topic = await this.load(slug);
+        if (!topic) throw new Error(`Topic "${slug}" not found.`);
+        const eol = topic.raw.startsWith("---\r\n") ? "\r\n" : "\n";
+        const body = topic.content.replaceAll("\r\n", "\n");
+        const oldFragment = op.oldText.replaceAll("\r\n", "\n");
+        const replacement = op.newText.replaceAll("\r\n", "\n");
+        const at = body.indexOf(oldFragment);
+        if (at < 0) throw new Error(`old_text did not match in "${slug}".`);
+        if (body.indexOf(oldFragment, at + 1) >= 0) throw new Error(`old_text matched more than once in "${slug}".`);
+        const content = body.slice(0, at) + replacement + body.slice(at + oldFragment.length);
+        if (content.length > 4000 && content.length > body.length) throw new Error("Keep topic content at or below 4,000 characters.");
+        writes.push({ file: this.file(slug), content: this.formatTopic(op.summary ?? topic.summary, content.replaceAll("\n", eol), eol) });
+      }
+    }
+    return writes;
   }
 
   async create(input: string, summary: string, content: string): Promise<string> {
