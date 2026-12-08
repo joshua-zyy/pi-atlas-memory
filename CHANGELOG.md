@@ -2,7 +2,7 @@
 
 This file records changes to the Pi Claude Memory fork (derived from `pi-hermes-memory`; earlier upstream history is preserved in git history).
 
-## [Unreleased]
+## [1.3.0]
 
 ### Added
 
