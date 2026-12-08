@@ -2,6 +2,22 @@
 
 This file records changes to the Pi Claude Memory fork (derived from `pi-hermes-memory`; earlier upstream history is preserved in git history).
 
+## [1.3.1]
+
+### Changed
+
+- Simplified the source codebase and test suite by over 50% and removed unwired upstream exports without changing public tools, commands, or storage guarantees.
+- Reordered Auto-Dream onboarding choices to put `Enable for this project only` first and clarified what content is sent to the model and that local Git history covers the entire memory directory.
+- Restructured the English and Simplified Chinese READMEs around the user workflow with a lifecycle diagram, side-by-side `/memory-dream` vs. `Auto-Dream` comparison, and collapsible advanced sections.
+
+### Fixed
+
+- Enforced Git repository checks for Auto-Dream scheduling and execution so non-Git directories are never prompted or processed in the background, and matched path-based `excludeProjects` via shared Git common directory while safely skipping ambiguous external-git-dir linked worktrees.
+- Improved Auto-Dream safety ordering: recover interrupted batch journals even when the model is unavailable, validate a clean memory repo and bind `HEAD` before collecting snapshots, initialize local Git history only when a model is available and the session threshold is met, and re-collect fresh snapshots immediately after first-time baseline creation.
+- Decoupled eligible session counting from batch character budgets so a single large session no longer stalls `minSessions` thresholds, and stripped inherited `GIT_*` environment variables in Dream Git collection and test fixtures.
+- Moved Windows lock liveness probing out of SQLite `BEGIN IMMEDIATE` write transactions with short PID caching, widened `.history-mutation` wait backoff to prevent Windows CI lock contention timeouts, and ensured lock release errors warn and queue cleanup instead of masking committed writes.
+- Restored readable-record salvage and pre-rename lock ownership verification during SQLite corruption recovery, wired session search queries into automatic corruption recovery, and enforced `STANDING.md` read-only guards in batch recovery journals.
+
 ## [1.3.0]
 
 ### Added
