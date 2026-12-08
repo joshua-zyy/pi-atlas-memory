@@ -135,8 +135,3 @@ export function getSessionFiles(sessionsDir: string, projectDir?: string, exclud
   }
   return sessionOnly ? out.filter(isSessionFile) : out;
 }
-
-export function decodeProjectDir(dirName: string): string {
-  const cleaned = dirName.replace(/^-+|-+$/g, '');
-  return cleaned.split('-').pop() ?? cleaned;
-}

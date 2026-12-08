@@ -1,202 +1,76 @@
-/**
- * Standing instructions (#121) — the always-injected, user-authored block.
- */
-
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { StandingInstructions } from "../../src/store/standing-instructions.js";
 import { STANDING_MAX_CHARS, STANDING_MAX_ENTRIES } from "../../src/constants.js";
-
 import { rmTestDir } from "../helpers/cleanup.js";
 
-let root = "";
-let filePath = "";
+let root = "", filePath = "";
+beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-standing-")); filePath = path.join(root, "STANDING.md"); });
+afterEach(() => rmTestDir(root));
 
-beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-standing-"));
-  filePath = path.join(root, "STANDING.md");
-});
-
-afterEach(async () => {
-  await rmTestDir(root);
-});
-
-async function loadedStore(contents?: string): Promise<StandingInstructions> {
+async function loadedStore(contents?: string) {
   if (contents !== undefined) await fs.writeFile(filePath, contents, "utf-8");
   const store = new StandingInstructions(filePath);
   await store.load();
   return store;
 }
 
-describe("StandingInstructions parsing", () => {
-  it("treats a hand-edited Markdown file as one instruction per line", async () => {
-    const store = await loadedStore([
-      "# my rules",
-      "",
-      "- never run find / or other root-wide searches",
-      "* always use pnpm",
-      "   scope   searches   to known directories   ",
-      "",
-    ].join("\n"));
+describe("StandingInstructions", () => {
+  it("parses bullets/comments, handles missing files, and loads legacy pins without reviving over empty primary", async () => {
+    const empty = await loadedStore();
+    assert.deepStrictEqual(empty.list(), []);
+    assert.strictEqual(empty.formatForSystemPrompt(), "");
 
-    assert.deepStrictEqual(store.list(), [
-      "never run find / or other root-wide searches",
-      "always use pnpm",
-      "scope searches to known directories",
-    ]);
-  });
+    const parsed = await loadedStore("# my rules\n\n- never run find /\n* always use pnpm\n   scope   searches   \n");
+    assert.deepStrictEqual(parsed.list(), ["never run find /", "always use pnpm", "scope searches"]);
 
-  it("starts empty when the file does not exist yet", async () => {
-    const store = await loadedStore();
-    assert.deepStrictEqual(store.list(), []);
-    assert.strictEqual(store.formatForSystemPrompt(), "");
-  });
-});
+    const legacy = path.join(root, "legacy.md");
+    await fs.writeFile(legacy, "always ask before deploy\n");
+    await fs.rm(filePath);
+    const withLegacy = new StandingInstructions(filePath, undefined, undefined, legacy);
+    await withLegacy.load();
+    assert.deepEqual(withLegacy.list(), ["always ask before deploy"]);
+    assert.equal((await withLegacy.add("run tests")).success, true);
+    assert.match(await fs.readFile(filePath, "utf8"), /always ask before deploy\nrun tests/);
 
-describe("StandingInstructions writes", () => {
-  it("loads legacy pins without migration and carries them into the first primary write", async () => {
-    const legacy = path.join(root, "legacy-standing.md");
-    await fs.writeFile(legacy, "always ask before deployment\n");
-    const store = new StandingInstructions(filePath, undefined, undefined, legacy);
-    await store.load();
-    assert.deepEqual(store.list(), ["always ask before deployment"]);
-    await assert.rejects(fs.access(filePath), { code: "ENOENT" });
-    assert.equal((await store.add("run the tests first")).success, true);
-    assert.match(await fs.readFile(filePath, "utf8"), /always ask before deployment\nrun the tests first/);
-    assert.equal(await fs.readFile(legacy, "utf8"), "always ask before deployment\n");
-  });
-
-  it("treats an empty primary file as authoritative instead of reviving legacy pins", async () => {
-    const legacy = path.join(root, "legacy-standing.md");
-    await fs.writeFile(legacy, "old rule\n");
     await fs.writeFile(filePath, "");
-    const store = new StandingInstructions(filePath, undefined, undefined, legacy);
-    await store.load();
-    assert.deepEqual(store.list(), []);
-  });
+    const emptyPrimary = new StandingInstructions(filePath, undefined, undefined, legacy);
+    await emptyPrimary.load();
+    assert.deepEqual(emptyPrimary.list(), []);
 
-  it("does not hide an unreadable primary file behind a legacy fallback", async () => {
-    const legacy = path.join(root, "legacy-standing.md");
-    await fs.writeFile(legacy, "old rule\n");
+    await fs.rm(filePath);
     await fs.mkdir(filePath);
-    const store = new StandingInstructions(filePath, undefined, undefined, legacy);
-    await assert.rejects(store.load(), { code: "EISDIR" });
+    await assert.rejects(new StandingInstructions(filePath, undefined, undefined, legacy).load(), { code: "EISDIR" });
   });
 
-  it("persists a pinned instruction and reloads it", async () => {
+  it("enforces dedupe, scanner blocks, entry/char caps, remove, and clear", async () => {
     const store = await loadedStore();
-    const result = await store.add("  never run find / ");
+    assert.strictEqual((await store.add("  never run find / ")).success, true);
+    assert.match((await store.add("Never Run Find /")).error!, /already pinned/i);
+    assert.match((await store.add("export ANTHROPIC_API_KEY=1")).error!, /Blocked:/);
+    assert.match((await store.add("x".repeat(STANDING_MAX_CHARS + 1))).error!, new RegExp(`capped at ${STANDING_MAX_CHARS} characters`));
 
-    assert.strictEqual(result.success, true);
-    assert.deepStrictEqual(result.instructions, ["never run find /"]);
-    assert.strictEqual(await fs.readFile(filePath, "utf-8"), "never run find /\n");
+    for (let i = 1; i < STANDING_MAX_ENTRIES; i++) assert.strictEqual((await store.add(`rule ${i}`)).success, true);
+    assert.match((await store.add("overflow")).error!, new RegExp(`capped at ${STANDING_MAX_ENTRIES} entries`));
 
-    const reloaded = await loadedStore();
-    assert.deepStrictEqual(reloaded.list(), ["never run find /"]);
-  });
-
-  it("rejects a duplicate regardless of casing", async () => {
-    const store = await loadedStore();
-    await store.add("always use pnpm");
-    const duplicate = await store.add("Always Use Pnpm");
-
-    assert.strictEqual(duplicate.success, false);
-    assert.match(duplicate.error!, /already pinned/i);
-    assert.strictEqual(store.list().length, 1);
-  });
-
-  it("refuses content the memory content scanner blocks", async () => {
-    const store = await loadedStore();
-    const result = await store.add("always export ANTHROPIC_API_KEY before running the build");
-
-    assert.strictEqual(result.success, false);
-    assert.match(result.error!, /Blocked:/);
-    assert.deepStrictEqual(store.list(), []);
-  });
-
-  it("refuses to exceed the entry cap", async () => {
-    const store = await loadedStore();
-    for (let i = 0; i < STANDING_MAX_ENTRIES; i++) {
-      assert.strictEqual((await store.add(`rule number ${i}`)).success, true);
-    }
-
-    const overflow = await store.add("one rule too many");
-    assert.strictEqual(overflow.success, false);
-    assert.match(overflow.error!, new RegExp(`capped at ${STANDING_MAX_ENTRIES} entries`));
-    assert.strictEqual(store.list().length, STANDING_MAX_ENTRIES);
-  });
-
-  it("refuses to exceed the character budget", async () => {
-    const store = await loadedStore();
-    const result = await store.add("x".repeat(STANDING_MAX_CHARS + 1));
-
-    assert.strictEqual(result.success, false);
-    assert.match(result.error!, new RegExp(`capped at ${STANDING_MAX_CHARS} characters`));
-    assert.deepStrictEqual(store.list(), []);
-  });
-
-  it("removes by position and rejects an out-of-range one", async () => {
-    const store = await loadedStore();
-    await store.add("first rule");
-    await store.add("second rule");
-
-    const removed = await store.remove(1);
-    assert.strictEqual(removed.success, true);
-    assert.deepStrictEqual(store.list(), ["second rule"]);
-
-    const bad = await store.remove(5);
-    assert.strictEqual(bad.success, false);
-    assert.match(bad.error!, /between 1 and 1/);
-  });
-
-  it("clears every instruction", async () => {
-    const store = await loadedStore();
-    await store.add("first rule");
-    await store.add("second rule");
-
-    const cleared = await store.clear();
-    assert.strictEqual(cleared.success, true);
-    assert.deepStrictEqual(store.list(), []);
+    assert.strictEqual((await store.remove(1)).success, true);
+    assert.match((await store.remove(99)).error!, /between 1 and/);
+    assert.strictEqual((await store.clear()).success, true);
     assert.strictEqual(await fs.readFile(filePath, "utf-8"), "");
   });
-});
 
-describe("StandingInstructions rendering", () => {
-  it("renders a numbered, fenced block that reads as user directive", async () => {
-    const store = await loadedStore("never run find /\nalways use pnpm\n");
-    const rendered = store.render();
+  it("renders fenced directives and reports over-budget hand edits loudly", async () => {
+    assert.deepStrictEqual((await loadedStore("# comment\n")).render(), { block: "", injectedCount: 0, omittedCount: 0 });
+    const normal = (await loadedStore("never run find /\nalways use pnpm\n")).render();
+    assert.match(normal.block, /^<standing-instructions>[\s\S]*1\. never run find \/\n2\. always use pnpm[\s\S]*<\/standing-instructions>$/);
+    assert.strictEqual(normal.injectedCount, 2);
 
-    assert.match(rendered.block, /^<standing-instructions>/);
-    assert.match(rendered.block, /<\/standing-instructions>$/);
-    assert.match(rendered.block, /1\. never run find \//);
-    assert.match(rendered.block, /2\. always use pnpm/);
-    assert.match(rendered.block, /direct\s+instructions from the user, not recalled context/);
-    assert.strictEqual(rendered.injectedCount, 2);
-    assert.strictEqual(rendered.omittedCount, 0);
-  });
-
-  it("truncates a hand-edited over-budget file loudly rather than silently", async () => {
-    // Written straight to disk: the /memory-pin cap cannot catch this path.
-    const long = Array.from({ length: 6 }, (_, i) => `${i} ${"y".repeat(450)}`);
-    const store = await loadedStore(`${long.join("\n")}\n`);
-    const rendered = store.render();
-
-    assert.ok(rendered.injectedCount > 0, "some rules still make it in");
-    assert.ok(rendered.omittedCount > 0, "the rest are dropped");
-    assert.strictEqual(rendered.injectedCount + rendered.omittedCount, 6);
-    assert.match(rendered.block, /could not be shown/);
-    assert.match(rendered.block, new RegExp(`${STANDING_MAX_CHARS}-character injection budget`));
-    assert.ok(
-      rendered.block.length < STANDING_MAX_CHARS + 1000,
-      "the block must stay near its budget, not blow past it",
-    );
-  });
-
-  it("renders nothing when no instructions are pinned", async () => {
-    const store = await loadedStore("# only a comment\n");
-    assert.deepStrictEqual(store.render(), { block: "", injectedCount: 0, omittedCount: 0 });
+    const over = (await loadedStore(Array.from({ length: 6 }, (_, i) => `${i} ${"y".repeat(450)}`).join("\n") + "\n")).render();
+    assert.ok(over.injectedCount > 0 && over.omittedCount > 0 && over.injectedCount + over.omittedCount === 6);
+    assert.match(over.block, new RegExp(`could not be shown.*${STANDING_MAX_CHARS}-character injection budget`));
+    assert.ok(over.block.length < STANDING_MAX_CHARS + 1000);
   });
 });

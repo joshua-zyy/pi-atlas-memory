@@ -47,10 +47,3 @@ export function scheduleSessionBackfill(dbManager: DatabaseManager, sessionsDir:
 }
 
 export async function joinSessionBackfill(state: SessionBackfillState = sessionBackfillState): Promise<void> { await state.promise; }
-
-export async function waitForSessionBackfill(timeoutMs = SESSION_BACKFILL_SHUTDOWN_TIMEOUT_MS, state: SessionBackfillState = sessionBackfillState): Promise<boolean> {
-  if (!state.inProgress || !state.promise) return true;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try { return await Promise.race([state.promise.then(() => true), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), timeoutMs); })]); }
-  finally { if (timer) clearTimeout(timer); }
-}

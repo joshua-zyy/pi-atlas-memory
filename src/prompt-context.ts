@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { StandingInstructions } from "./store/standing-instructions.js";
 import { atomicWrite, type TopicStore } from "./store/topic-store.js";
-import type { AutoDreamConfig, AutoDreamReasoning, MemoryExtensionConfig, SessionSearchConfig } from "./types.js";
+import type { AutoDreamConfig, AutoDreamReasoning, MemoryExtensionConfig } from "./types.js";
 
 const REASONING_LEVELS = new Set<AutoDreamReasoning>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -95,8 +95,6 @@ export function loadMemoryConfig(root: string): MemoryExtensionConfig {
   if (variant !== undefined && variant !== "legacy" && variant !== "anchors") throw new Error('sessionSearch.variant must be "legacy" or "anchors".');
   return { sessionSearch: { variant: variant ?? "legacy" }, autoDream: parseAutoDreamConfig(config?.autoDream) };
 }
-
-export const loadSessionSearchConfig = (root: string): SessionSearchConfig => loadMemoryConfig(root).sessionSearch;
 
 const POLICY = `Read relevant topics with memory_read. Use memory_search when the index is not enough, and session_search for past conversations.
 Save only durable, verified knowledge, not task progress, commits, test logs, or guesses. Put key constraints directly in the summary.

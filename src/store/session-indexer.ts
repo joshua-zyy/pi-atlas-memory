@@ -83,18 +83,6 @@ export function indexLiveSession(dbManager: DatabaseManager, sm: SessionManagerS
   });
 }
 
-export function pruneEphemeralReviewSessions(dbManager: DatabaseManager): number {
-  return dbManager.withCorruptionRecovery(() => {
-    const db = dbManager.getDb();
-    const rows = db.prepare(`SELECT s.id FROM sessions s WHERE NOT EXISTS (SELECT 1 FROM session_files sf WHERE sf.session_id = s.id) AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content LIKE ?)`)
-      .all('<file name="%pi-hermes-prompt-%prompt.md">%') as Array<{ id: string }>;
-    if (!rows.length) return 0;
-    const ph = rows.map(() => '?').join(', '), ids = rows.map((r) => r.id);
-    const del = () => { db.prepare(`DELETE FROM messages WHERE session_id IN (${ph})`).run(...ids); return db.prepare(`DELETE FROM sessions WHERE id IN (${ph})`).run(...ids).changes; };
-    return db.transaction ? db.transaction(del)() : del();
-  });
-}
-
 export function upsertSessionFileMetadata(dbManager: DatabaseManager, filePath: string, sessionId: string, meta = fileMeta(filePath), indexedAt = new Date()): void {
   dbManager.getDb().prepare(`INSERT INTO session_files (path, session_id, size, mtime_ms, indexed_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, size = excluded.size, mtime_ms = excluded.mtime_ms, indexed_at = excluded.indexed_at`)
     .run(meta.path, sessionId, meta.size, meta.mtimeMs, indexedAt.toISOString());
@@ -140,8 +128,6 @@ export function indexChangedSessions(dbManager: DatabaseManager, sessionsDir: st
   return result;
 }
 
-export const countSessionFiles = (sessionsDir: string, excludeDirs: string[] = [], sessionOnly = true) => getSessionFiles(sessionsDir, undefined, excludeDirs, sessionOnly).length;
-
 export function needsBackfill(dbManager: DatabaseManager, sessionsDir: string, now = new Date(), retentionCutoffMs = 0, excludeDirs: string[] = []): boolean {
   let hasRetained = false;
   for (const file of getSessionFiles(sessionsDir, undefined, excludeDirs, false)) {
@@ -160,24 +146,4 @@ export function needsBackfill(dbManager: DatabaseManager, sessionsDir: string, n
 
 export function touchBackfillTimestamp(dbManager: DatabaseManager, timestamp = new Date()): void {
   dbManager.getDb().prepare('INSERT INTO extension_metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(LAST_SESSION_BACKFILL_KEY, timestamp.toISOString());
-}
-
-export function getSessionStats(dbManager: DatabaseManager) {
-  const db = dbManager.getDb();
-  const totals = db.prepare('SELECT (SELECT COUNT(*) FROM sessions) as sessions, (SELECT COUNT(*) FROM messages) as messages').get() as { sessions: number; messages: number };
-  const projects = db.prepare('SELECT project, COUNT(*) as sessions, (SELECT COUNT(*) FROM messages m WHERE m.session_id IN (SELECT id FROM sessions s2 WHERE s2.project = s.project)) as messages FROM sessions s GROUP BY project ORDER BY sessions DESC').all() as { project: string; sessions: number; messages: number }[];
-  return { totalSessions: totals.sessions, totalMessages: totals.messages, projects };
-}
-
-export const retentionCutoffMs = (retentionDays: number | undefined): number => (retentionDays && retentionDays > 0 ? Date.now() - retentionDays * 86_400_000 : 0);
-
-export function pruneOldSessions(dbManager: DatabaseManager, retentionDays: number): { sessionsRemoved: number; messagesRemoved: number } {
-  const db = dbManager.getDb(), cutoffMs = Date.now() - retentionDays * 86_400_000;
-  const rows = db.prepare('SELECT s.id FROM sessions s LEFT JOIN session_files sf ON sf.session_id = s.id WHERE (sf.path IS NOT NULL AND sf.mtime_ms < ?) OR (sf.path IS NULL AND s.started_at < ?)').all(cutoffMs, new Date(cutoffMs).toISOString()) as Array<{ id: string }>;
-  if (!rows.length) return { sessionsRemoved: 0, messagesRemoved: 0 };
-  const ids = rows.map((r) => r.id), ph = ids.map(() => '?').join(',');
-  const msgCount = (db.prepare(`SELECT COUNT(*) as cnt FROM messages WHERE session_id IN (${ph})`).get(...ids) as { cnt: number }).cnt;
-  const prune = () => ({ messagesRemoved: db.prepare(`DELETE FROM messages WHERE session_id IN (${ph})`).run(...ids).changes, sessionsRemoved: db.prepare(`DELETE FROM sessions WHERE id IN (${ph})`).run(...ids).changes });
-  const res = db.transaction ? db.transaction(prune)() : prune();
-  return { sessionsRemoved: res.sessionsRemoved || ids.length, messagesRemoved: res.messagesRemoved || msgCount };
 }
