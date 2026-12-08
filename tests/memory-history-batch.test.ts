@@ -149,7 +149,7 @@ test("recoverPendingBatch restores uncommitted crash residue and cleans post-com
   const beforeNotes = await fs.readFile(notesPath, "utf8");
   const afterNotes = beforeNotes.replace("Baseline.", "Crashed mid-write.");
   const afterAdded = "---\nsummary: \"Added\"\nupdated: 2026-12-08\n---\nNew file.\n";
-  const afterCursor = JSON.stringify({ updatedAt: "2026-12-08T00:00:00.000Z", since: NOW, files: { "s4.jsonl": { id: "s4", lastLine: 4, size: 100, mtimeMs: NOW, complete: true } } }, null, 2) + "\n";
+  const afterCursor = `${JSON.stringify({ updatedAt: "2026-12-08T00:00:00.000Z", since: NOW, files: { "s4.jsonl": { id: "s4", lastLine: 4, size: 100, mtimeMs: NOW, complete: true } } }, null, 2)}\n`;
 
   // 1) Simulate crash after partial writes + git add, before commit.
   const journal: BatchJournal = {
@@ -217,6 +217,88 @@ test("recoverPendingBatch refuses to overwrite unexpected manual edits after a c
   await assert.rejects(h.recoverPendingBatch(journalFile), /unexpected manual edits/);
   assert.equal(await fs.readFile(notesPath, "utf8"), manualEdit);
   assert.equal(await fs.readFile(journalFile, "utf8").then(Boolean), true);
+});
+
+test("failed initial marker write removes the incomplete .git and allows retry", async t => {
+  const { dataRoot } = await dreamFixture(t);
+  const h = new MemoryHistory(dataRoot);
+  const gitDir = path.join(dataRoot, ".git");
+  const marker = path.join(gitDir, "pi-memory-history");
+  const writeFile = fs.writeFile;
+  const failMarker = t.mock.method(fs, "writeFile", async (file, ...args) => {
+    if (file === marker) throw new Error("injected marker write failure");
+    return writeFile(file, ...args);
+  });
+  await assert.rejects(h.init(), /injected marker write failure/);
+  failMarker.mock.restore();
+  await assert.rejects(fs.access(gitDir), { code: "ENOENT" });
+
+  await h.init();
+  assert.ok(await h.head());
+});
+
+test("init never takes over an existing non-plugin Git repository", async t => {
+  const { cwd } = await dreamFixture(t);
+  const h = new MemoryHistory(cwd);
+  await memoryGit(cwd, "init", "--quiet");
+  const config = path.join(cwd, ".git", "config");
+  const original = await fs.readFile(config, "utf8");
+  await assert.rejects(h.init(), /already exists.*not taken over/);
+  assert.equal(await fs.readFile(config, "utf8"), original);
+  assert.equal(await h.head(), undefined);
+});
+
+test("commitBatch reports rollback failure alongside the original write failure", async t => {
+  const { dataRoot } = await dreamFixture(t);
+  const h = new MemoryHistory(dataRoot);
+  await h.init();
+  const expectedHead = (await h.head())!;
+  const journalFile = path.join(dataRoot, "runtime", "pending.json");
+  const topic = path.join(dataRoot, "global", "topics", "manual.md");
+  const rename = fs.rename;
+  const manualEdit = "A manual edit arrived during the batch.";
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (to !== topic) return rename(from, to);
+    await fs.writeFile(topic, manualEdit);
+    throw new Error("injected atomic write failure");
+  });
+
+  await assert.rejects(
+    h.commitBatch({ expectedHead, journalFile, subject: "memory: failing rollback fixture", files: [{ file: topic, content: "Dream draft" }] }),
+    /injected atomic write failure[\s\S]*Rollback failed[\s\S]*unexpected manual edits/,
+  );
+  assert.equal(await fs.readFile(topic, "utf8"), manualEdit);
+  await fs.access(journalFile);
+});
+
+test("batch recovery and commit refuse STANDING.md before changing it", async t => {
+  const { dataRoot } = await dreamFixture(t);
+  const h = new MemoryHistory(dataRoot);
+  const rel = "projects/fixture-1234/STANDING.md";
+  const standing = path.join(dataRoot, rel);
+  const journalFile = path.join(dataRoot, "runtime", "pending.json");
+  const original = "- A user-authored rule.\n";
+  await fs.mkdir(path.dirname(standing), { recursive: true });
+  await fs.writeFile(standing, original);
+  await h.init();
+
+  const expectedHead = (await h.head())!;
+  const subject = "memory: invalid standing batch fixture";
+  const journal: BatchJournal = {
+    version: 1, baselineHead: expectedHead, commitSubject: subject,
+    files: [{ path: rel, before: "- Forged rule.\n", after: original }],
+  };
+  await fs.mkdir(path.dirname(journalFile), { recursive: true });
+  await fs.writeFile(journalFile, JSON.stringify(journal));
+  await assert.rejects(h.recoverPendingBatch(journalFile), /STANDING\.md/);
+  assert.equal(await fs.readFile(standing, "utf8"), original);
+  assert.deepEqual(JSON.parse(await fs.readFile(journalFile, "utf8")), journal);
+
+  await fs.rm(journalFile);
+  await assert.rejects(h.commitBatch({ expectedHead, journalFile, subject, files: [{ file: standing, content: "- Overwritten.\n" }] }), /STANDING\.md/);
+  assert.equal(await fs.readFile(standing, "utf8"), original);
+  assert.equal(await h.head(), expectedHead);
+  await assert.rejects(fs.access(journalFile), { code: "ENOENT" });
 });
 
 test("planBatch rejects the entire batch in memory without touching disk if any operation fails", async t => {

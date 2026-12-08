@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+  autoDreamJournalPath,
   autoDreamStatePath,
   isProjectEligible,
   parseAutoDreamResponse,
@@ -15,16 +16,17 @@ import {
   type AutoDreamModelResult,
 } from "../src/handlers/auto-dream.js";
 import { loadMemoryConfig } from "../src/prompt-context.js";
-import { projectId, repositoryRoot } from "../src/project.js";
+import { projectId } from "../src/project.js";
 import { readDreamCursor } from "../src/store/dream-cursor.js";
 import { git } from "../src/store/local-git.js";
-import { MemoryHistory } from "../src/store/memory-history.js";
+import { MemoryHistory, type BatchJournal } from "../src/store/memory-history.js";
 import { StandingInstructions } from "../src/store/standing-instructions.js";
 import { TopicStore } from "../src/store/topic-store.js";
 import type { AutoDreamConfig } from "../src/types.js";
 import { assistant, dreamFixture, NOW, session, user } from "./helpers/dream-fixtures.js";
 
 const memoryGit = async (cwd: string, ...args: string[]) => (await git(args, { cwd, isolated: true })).stdout.toString();
+const emptyResponse: AutoDreamModelResult = { stopReason: "stop", content: [{ type: "text", text: '{"operations":[]}' }] };
 
 async function waitFor(promise: Promise<void>, label: string, ms = 5000): Promise<void> {
   const ac = new AbortController();
@@ -143,7 +145,89 @@ test("project scope defaults to all Git repos, accepts paths or IDs, and honors 
   assert.equal(isProjectEligible(makeConfig({ projects: [f.cwd], excludeProjects: [project] }), project), false);
 });
 
-test("auto-initializes local Git history, follows current session model by default, and locks explicit model", async t => {
+test("linked worktree of a separate Git directory skips Auto-Dream without changing existing project IDs", async t => {
+  const f = await dreamFixture(t);
+  const main = path.join(f.root, "main-repo");
+  const shared = path.join(f.root, "git-storage");
+  const linked = path.join(f.root, "linked");
+  await fs.mkdir(main);
+  await memoryGit(main, "init", "--quiet");
+  const mainProject = projectId(main)!;
+  await memoryGit(main, "init", "--quiet", "--separate-git-dir", shared);
+  await memoryGit(main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", "fixture");
+  await memoryGit(main, "worktree", "add", "--detach", linked);
+
+  assert.equal(projectId(main), mainProject);
+  const linkedProject = projectId(linked)!;
+  const history = new MemoryHistory(f.dataRoot);
+  const mock = mockRegistry(async () => emptyResponse);
+  for (const name of ["wt-1111aaaa", "wt-2222bbbb"]) {
+    await session({ ...f, cwd: linked, name, entries: [user("Build?"), assistant("Run npm test.")] });
+  }
+  const outcome = await runProjectAutoDream({
+    dataRoot: f.dataRoot, sessionsDir: f.sessionsDir, cwd: linked, project: linkedProject,
+    currentSessionId: "live-session", history, config: makeConfig({ excludeProjects: [main] }), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.deepEqual(outcome, { status: "skipped", reason: "not-eligible" });
+  const rawIdOutcome = await runProjectAutoDream({
+    dataRoot: f.dataRoot, sessionsDir: f.sessionsDir, cwd: linked, project: linkedProject,
+    currentSessionId: "live-session", history, config: makeConfig({ excludeProjects: [mainProject] }), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.deepEqual(rawIdOutcome, { status: "skipped", reason: "ambiguous-worktree" });
+  assert.equal(mock.calls, 0);
+  assert.equal(await history.enabled(), false);
+
+  // Even when the separate Git directory is itself named ".git", path exclusion matches via commonGitDir.
+  const mainDot = path.join(f.root, "main-dot");
+  const sharedDot = path.join(f.root, "metadata", ".git");
+  const linkedDot = path.join(f.root, "linked-dot");
+  await fs.mkdir(mainDot);
+  await fs.mkdir(path.dirname(sharedDot), { recursive: true });
+  await memoryGit(mainDot, "init", "--quiet", "--separate-git-dir", sharedDot);
+  await memoryGit(mainDot, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", "fixture");
+  await memoryGit(mainDot, "worktree", "add", "--detach", linkedDot);
+  const linkedDotProject = projectId(linkedDot)!;
+  for (const name of ["wtd-1111aaaa", "wtd-2222bbbb"]) {
+    await session({ ...f, cwd: linkedDot, name, entries: [user("Build?"), assistant("Run npm test.")] });
+  }
+  const dotOutcome = await runProjectAutoDream({
+    dataRoot: f.dataRoot, sessionsDir: f.sessionsDir, cwd: linkedDot, project: linkedDotProject,
+    currentSessionId: "live-session", history, config: makeConfig({ excludeProjects: [mainDot] }), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.deepEqual(dotOutcome, { status: "skipped", reason: "not-eligible" });
+  assert.equal(mock.calls, 0);
+});
+
+test("non-Git directories skip Auto-Dream and are not scheduled for onboarding or background runs", async t => {
+  const f = await dreamFixture(t);
+  const project = projectId(f.cwd)!;
+  const history = new MemoryHistory(f.dataRoot);
+  const mock = mockRegistry(async () => emptyResponse);
+  for (const name of ["local-1111aaaa", "local-2222bbbb"]) {
+    await session({ ...f, name, entries: [user("What is the build command?"), assistant("Run npm run build.")] });
+  }
+
+  const scheduled = t.mock.fn(() => "live-session");
+  const ctx = { cwd: f.cwd, hasUI: true, sessionManager: { getSessionId: scheduled } } as unknown as ExtensionContext;
+  for (const config of [undefined, makeConfig()]) {
+    const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
+    registerAutoDream(
+      { on: handlers.set.bind(handlers) } as unknown as ExtensionAPI,
+      f.dataRoot, f.sessionsDir, history, config, { onboardingDelayMs: 20, onboardingMinSessions: 2, now: NOW },
+    );
+    handlers.get("session_start")!({ reason: "startup" }, ctx);
+    handlers.get("session_shutdown")!({}, ctx);
+  }
+  const outcome = await runProjectAutoDream({
+    ...f, project, currentSessionId: "live-session", history, config: makeConfig(), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.deepEqual(outcome, { status: "skipped", reason: "not-a-git-repository" });
+  assert.equal(scheduled.mock.callCount(), 0);
+  assert.equal(mock.calls, 0);
+  await assert.rejects(fs.access(f.dataRoot), { code: "ENOENT" });
+});
+
+test("auto-initializes local Git history only with an available model, and follows the current model when not locked", async t => {
   const { f, project, history } = await setupProjectFixture(t, false);
   assert.equal(await history.head(), undefined);
 
@@ -174,8 +258,7 @@ test("auto-initializes local Git history, follows current session model by defau
   assert.equal(lockedFail.status, "failed");
   assert.match(lockedFail.reason, /model-not-found/);
   assert.equal(mock.calls, 0);
-  // History was auto-initialized safely during preflight.
-  assert.ok(await history.head());
+  await assert.rejects(fs.access(path.join(f.dataRoot, ".git")), { code: "ENOENT" });
 
   // Omitting provider/modelId follows sessionModel directly.
   const followOk = await runProjectAutoDream({
@@ -192,6 +275,144 @@ test("auto-initializes local Git history, follows current session model by defau
   });
   assert.equal(followOk.status, "committed");
   assert.equal(mock.lastModel, sessionModel);
+  assert.ok(await history.head());
+});
+
+test("recovers an interrupted batch even when the configured model is unavailable", async t => {
+  const { f, project, projectDir, history, store } = await setupProjectFixture(t);
+  await store.create("build", "Build guide", "Run npm test.");
+  const file = path.join(projectDir, "topics", "build.md");
+  const before = await fs.readFile(file, "utf8");
+  const after = before.replace("Run npm test.", "Interrupted batch draft.");
+  const baselineHead = (await history.head())!;
+  const rel = `projects/${project}/topics/build.md`;
+  const journalFile = autoDreamJournalPath(f.dataRoot, project);
+  const journal: BatchJournal = {
+    version: 1, baselineHead, commitSubject: "memory: interrupted auto-dream fixture",
+    files: [{ path: rel, before, after }],
+  };
+  await fs.mkdir(path.dirname(journalFile), { recursive: true });
+  await fs.writeFile(journalFile, JSON.stringify(journal));
+  await fs.writeFile(file, after);
+  await memoryGit(f.dataRoot, "add", "--", rel);
+
+  const mock = mockRegistry(async () => emptyResponse, false);
+  const outcome = await runProjectAutoDream({
+    ...f, project, currentSessionId: "live-session", history, config: makeConfig(), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.reason, /model-not-found/);
+  assert.equal(mock.calls, 0);
+  assert.equal(await fs.readFile(file, "utf8"), before);
+  assert.equal(await memoryGit(f.dataRoot, "status", "--porcelain"), "");
+  assert.equal(await history.head(), baselineHead);
+  await assert.rejects(fs.access(journalFile), { code: "ENOENT" });
+});
+
+test("below-threshold sessions do not initialize memory history", async t => {
+  const { f, project, history } = await setupProjectFixture(t, false);
+  const mock = mockRegistry(async () => emptyResponse);
+  const outcome = await runProjectAutoDream({
+    ...f, project, currentSessionId: "live-session", history, config: makeConfig({ minSessions: 3 }), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.deepEqual(outcome, { status: "skipped", reason: "below-threshold" });
+  assert.equal(mock.calls, 0);
+  await assert.rejects(fs.access(path.join(f.dataRoot, ".git")), { code: "ENOENT" });
+});
+
+test("Auto-Dream reports a history initialization failure without calling the model", async t => {
+  const { f, project, history } = await setupProjectFixture(t, false);
+  t.mock.method(history, "init", async () => { throw new Error("Cannot write history baseline"); });
+  const mock = mockRegistry(async () => emptyResponse);
+  const outcome = await runProjectAutoDream({
+    ...f, project, currentSessionId: "live-session", history, config: makeConfig(), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.reason, /history-init-failed.*Cannot write history baseline/);
+  assert.equal(mock.calls, 0);
+});
+
+test("dirty memory history blocks Auto-Dream before any model call", async t => {
+  const { f, project, projectDir, history, store } = await setupProjectFixture(t);
+  await store.create("build", "Build guide", "Run npm test.");
+  const file = path.join(projectDir, "topics", "build.md");
+  await fs.appendFile(file, "Hand edit not yet committed.\n");
+  const head = await history.head();
+  const mock = mockRegistry(async () => emptyResponse);
+  const outcome = await runProjectAutoDream({
+    ...f, project, currentSessionId: "live-session", history, config: makeConfig(), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.equal(mock.calls, 0);
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.reason, /Memory history has uncommitted changes/);
+  assert.equal(await history.head(), head);
+  assert.deepEqual((await readDreamCursor(projectDir, NOW)).files, {});
+  assert.match(await fs.readFile(file, "utf8"), /Hand edit not yet committed/);
+});
+
+test("a commit during snapshot collection rejects the batch as stale-head", async t => {
+  const { f, project, projectDir, history, store } = await setupProjectFixture(t);
+  await store.create("build", "Build guide", "Run npm test.");
+  const indexFile = path.join(projectDir, "MEMORY.md");
+  const otherStore = new TopicStore(path.join(f.dataRoot, "global"), history);
+  const readFile = fs.readFile;
+  let concurrentHead: string | undefined;
+  t.mock.method(fs, "readFile", async (file, ...args) => {
+    const bytes = await readFile(file, ...args);
+    if (file === indexFile && !concurrentHead) {
+      await otherStore.create("manual", "Manual write", "Saved while Dream is collecting its snapshot.");
+      concurrentHead = await history.head();
+    }
+    return bytes;
+  });
+
+  const mock = mockRegistry(async () => emptyResponse);
+  const outcome = await runProjectAutoDream({
+    ...f, project, currentSessionId: "live-session", history, config: makeConfig(), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.ok(concurrentHead, "another window committed while reading the index snapshot");
+  assert.deepEqual(outcome, { status: "skipped", reason: "stale-head" });
+  assert.equal(mock.calls, 1);
+  assert.equal(await history.head(), concurrentHead);
+  assert.deepEqual((await readDreamCursor(projectDir, NOW)).files, {});
+});
+
+test("first-time history initialization re-collects the snapshot after baseline creation", async t => {
+  const { f, project, history, store } = await setupProjectFixture(t, false);
+  const init = history.init.bind(history);
+  let wroteBeforeInit = false;
+  t.mock.method(history, "init", async () => {
+    if (!wroteBeforeInit) {
+      wroteBeforeInit = true;
+      await store.create("concurrent", "Concurrent note", "Written before initial baseline.");
+    }
+    return init();
+  });
+
+  const mock = mockRegistry(async () => emptyResponse);
+  const outcome = await runProjectAutoDream({
+    ...f, project, currentSessionId: "live-session", history, config: makeConfig(), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.equal(outcome.status, "committed");
+  assert.equal(mock.calls, 1);
+  const prompt = mock.lastContext?.messages[0]?.content ?? "";
+  assert.match(prompt, /Concurrent note/);
+  assert.match(prompt, /Written before initial baseline/);
+});
+
+test("model call does not hold the history lock; an intervening commit makes the batch stale", async t => {
+  const { f, project, projectDir, history, store } = await setupProjectFixture(t);
+  const mock = mockRegistry(async () => {
+    await store.create("manual", "Manual write", "Saved while the model is running.");
+    return emptyResponse;
+  });
+  const outcome = await runProjectAutoDream({
+    ...f, project, currentSessionId: "live-session", history, config: makeConfig(), modelRegistry: mock.registry, now: NOW,
+  });
+  assert.deepEqual(outcome, { status: "skipped", reason: "stale-head" });
+  assert.equal(mock.calls, 1);
+  assert.match(await store.read("manual"), /Saved while the model is running/);
+  assert.deepEqual((await readDreamCursor(projectDir, NOW)).files, {});
 });
 
 test("auto-dream commits write + patch in one commit, omits STANDING.md, ignores runtime state in Git, and supports undo", async t => {
@@ -242,6 +463,7 @@ test("auto-dream commits write + patch in one commit, omits STANDING.md, ignores
   assert.equal(outcome.operations, 2);
   assert.equal(mock.calls, 1);
   assert.equal("reasoning" in (mock.lastOptions ?? {}), false);
+  assert.match(mock.lastContext!.messages[0].content, /MEMORY\.md[\s\S]*topics\/build\.md[\s\S]*Run npm test\./);
   assert.doesNotMatch(mock.lastContext!.messages[0].content, /SECRET_STANDING_RULE_DO_NOT_SEND/);
   assert.doesNotMatch(mock.lastContext!.messages[0].content, /STANDING\.md/);
 
@@ -502,7 +724,13 @@ test("one-time onboarding enables, persists config, auto-inits history, and supp
     model: { provider: "openai", id: "gpt-5.4", contextWindow: 128_000 },
     modelRegistry: mock1.registry,
     ui: {
-      select: async (_title: string, opts: string[]) => { selectCalls++; return opts[1]; },
+      select: async (title: string, opts: string[]) => {
+        selectCalls++;
+        assert.deepEqual(opts, ["Enable for this project only", "Enable for all Git projects", "Keep disabled (don't ask again)"]);
+        assert.match(title, /session excerpts.*project memory.*current model/s);
+        assert.match(title, /Git history.*entire memory directory/s);
+        return opts[0];
+      },
       notify: () => resolveNotify(),
     },
   } as unknown as ExtensionContext);
@@ -510,7 +738,7 @@ test("one-time onboarding enables, persists config, auto-inits history, and supp
   assert.equal(selectCalls, 1);
   assert.ok(await first.history.head());
   const saved1 = JSON.parse(await fs.readFile(path.join(first.f.dataRoot, "config.json"), "utf8"));
-  assert.deepEqual(saved1.autoDream, { enabled: true, projects: [repositoryRoot(first.f.cwd)] });
+  assert.deepEqual(saved1.autoDream, { enabled: true, projects: [first.project] });
 
   // 2) Dismiss with Esc writes nothing; choosing disable writes enabled:false and stops prompting.
   const second = await setupProjectFixture(t, false);

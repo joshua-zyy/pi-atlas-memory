@@ -4,14 +4,14 @@ import path from "node:path";
 import { projectId, repositoryRoot } from "../project.js";
 import { scanSecrets } from "./content-scanner.js";
 import { DREAM_REVIEW_ENTRY, readDreamCursor, type DreamCheckpoint } from "./dream-cursor.js";
+import { gitEnvironment } from "./local-git.js";
 import { extractTextContent, getSessionFiles } from "./session-parser.js";
 import { optionalFile } from "./topic-store.js";
 
 export const DREAM_LIMIT = 60_000;
 const COLD_WINDOW_MS = 14 * 86_400_000;
 const GREETING = /^(?:hi|hello|hey|ping|test|你好|您好|嗨|测试)[\s.!?。！？]*$/iu;
-const GIT_LOG_ARGS = ["--no-pager", "--no-optional-locks", "-c", "log.showSignature=false", "log", "--oneline", "--stat", "--no-ext-diff", "--abbrev=12", "-n", "20"];
-const GIT_ENV = () => ({ ...process.env, LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" });
+const GIT_LOG_ARGS = ["--no-pager", "-c", "log.showSignature=false", "log", "--oneline", "--stat", "--no-ext-diff", "--abbrev=12", "-n", "20"];
 
 export type DreamTarget = { cwd: string; dir: string } & ({ scope: "global" } | { scope: "project"; project: string });
 export interface DreamBatch {
@@ -63,12 +63,13 @@ async function snapshot(dir: string, includeStanding = true): Promise<string> {
 function gitFacts(target: DreamTarget, asyncMode: boolean, signal?: AbortSignal): Promise<string> {
   if (target.scope !== "project" || !repositoryRoot(target.cwd)) return Promise.resolve("");
   const ignore = (err: unknown, stderr?: string) => (err as NodeJS.ErrnoException).code === "ENOENT" || String(stderr ?? (err as { stderr?: string }).stderr).includes("does not have any commits yet");
+  const env = gitEnvironment();
   if (!asyncMode) {
-    try { return Promise.resolve(execFileSync("git", GIT_LOG_ARGS, { cwd: target.cwd, encoding: "utf8", timeout: 5000, env: GIT_ENV(), stdio: ["ignore", "pipe", "pipe"] })); }
+    try { return Promise.resolve(execFileSync("git", GIT_LOG_ARGS, { cwd: target.cwd, encoding: "utf8", timeout: 5000, windowsHide: true, env, stdio: ["ignore", "pipe", "pipe"] })); }
     catch (err) { if (ignore(err)) return Promise.resolve(""); throw err; }
   }
   return new Promise((resolve, reject) => {
-    execFile("git", GIT_LOG_ARGS, { cwd: target.cwd, encoding: "utf8", timeout: 5000, windowsHide: true, signal, env: GIT_ENV() }, (err, stdout, stderr) => {
+    execFile("git", GIT_LOG_ARGS, { cwd: target.cwd, encoding: "utf8", timeout: 5000, windowsHide: true, signal, env }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
       if (ignore(err, stderr)) return resolve("");
       reject(err);
@@ -132,7 +133,7 @@ async function scanPrefix(file: string, size: number, session: string, lastLine:
       else { text += row; messages++; if (!sensitive) anchors.push(anchor); }
     }
     if (!blocked) end = physical;
-    else if (answered) break;
+    else if (answeredAfter) break;
   }
   return { text: answered ? text : "", anchors, messages, end, blocked, hasNewExchange: answeredAfter };
 }
@@ -181,17 +182,13 @@ export async function collectDreamBatch(options: {
     const session = h.id.slice(-8);
     if (seen.has(session)) continue;
     const last = saved?.id === h.id && stat.size >= saved.size ? saved.lastLine : 0;
-    if (payloadFull) {
-      if ((await scanPrefix(file, stat.size, session, last, 0, true))?.hasNewExchange) { seen.add(session); batch.eligibleSessions++; }
-      continue;
-    }
-    batch.considered++;
-    const res = await scanPrefix(file, stat.size, session, last, limit - batch.text.length);
+    if (!payloadFull) batch.considered++;
+    const res = await scanPrefix(file, stat.size, session, last, limit - batch.text.length, payloadFull);
     if (!res) continue;
+    if (res.hasNewExchange || res.text) seen.add(session);
+    if (res.hasNewExchange) batch.eligibleSessions++;
     if (res.blocked) batch.blocked.push(`[${session}:L${res.blocked}]`);
     if (!res.text) continue;
-    seen.add(session);
-    if (res.hasNewExchange) batch.eligibleSessions++;
     batch.text += res.text;
     batch.anchors.push(...res.anchors);
     batch.ranges.push({ session, start: last + 1, end: res.end, messages: res.messages });

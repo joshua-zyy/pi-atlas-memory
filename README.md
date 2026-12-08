@@ -129,11 +129,11 @@ A verified global review, with session IDs anonymized:
 
 ### Project-level Auto-Dream (v1.3)
 
-- **Opt-in with zero-config onboarding:** Background Dream is off until you opt in. When `autoDream` is absent from `config.json` and an interactive startup sees at least `5` eligible project sessions, Pi shows a one-time selector (`Enable for all Git projects`, `Enable for this project only`, or `Keep disabled (don't ask again)`), saves your choice to `config.json`, and does not ask again.
-- **Defaults once enabled:** Covers all Git repositories that reach `minSessions` (default `5`), auto-initializes local Git history (`history.init()`) when `.git` is not present yet, and uses the active session model via Pi's `streamSimple()`.
+- **Opt-in with zero-config onboarding:** Background Dream is off by default. When `autoDream` is absent from `config.json` and you start Pi interactively in a Git project with at least `5` eligible sessions, Pi offers `Enable for this project only`, `Enable for all Git projects`, and `Keep disabled (don't ask again)`, in that order. Your choice is saved and the prompt is not shown again. Non-Git directories are never prompted or processed in the background.
+- **When enabled:** Auto-Dream uses the current session model unless you configure another. It initializes local Git history only when the model is available and a batch meets `minSessions` (default `5`). This history covers the entire memory directory, including global and other projects' tracked memory files, not just the selected project. Uncommitted memory changes block the run before it calls the model.
 - **Strict scope and safety boundaries:**
   - Project scope only, `write` and `patch` only (no automatic `delete`). Global memory remains manual via `/memory-dream --global`.
-  - Never reads, modifies, or sends `STANDING.md`. Only selected project transcript excerpts and recent Git commit summaries are sent to the chosen model.
+  - The model receives selected project session excerpts, the project's `MEMORY.md` index and excerpts from some topic bodies, and recent Git commit summaries. Auto-Dream never sends or modifies `STANDING.md`.
   - All-or-nothing single-commit batch: every operation must pass JSON parsing, verbatim evidence anchor checks, content scanning, limits, and exact `patch` matching before touching disk. Any failure discards the whole batch and enters retry backoff without advancing `dream-cursor.json`.
   - Runs only on interactive startup when idle, with a 60-second hard timeout, project run lease, crash-recovery journal, and `/memory-undo <sha>` support.
   - Models that rely on foreground `before_provider_headers` / `before_provider_request` hooks may fail in background `streamSimple()` calls; Auto-Dream backs off safely and logs a hint to lock a direct model via `provider` + `modelId`.
@@ -156,7 +156,7 @@ A verified global review, with session IDs anonymized:
 }
 ```
 
-Omit `projects` to cover all Git projects (`"*"` is rejected). Omit both `provider` and `modelId` to follow the active session model, or set both together to lock a specific model without fallback.
+Set `projects` to project paths or IDs to limit the scope, or omit it to cover all Git projects (`"*"` is rejected). Omit both `provider` and `modelId` to follow the active session model, or set both together to lock a specific model without fallback.
 
 ## Tools & Commands Reference
 

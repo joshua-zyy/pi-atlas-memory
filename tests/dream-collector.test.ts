@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { projectId } from "../src/project.js";
 import { collectDreamBatch, DREAM_LIMIT, type DreamTarget } from "../src/store/dream-collector.js";
 import { DREAM_REVIEW_ENTRY, markDreamCheckpoint, readDreamCursor } from "../src/store/dream-cursor.js";
+import { git, gitEnvironment } from "../src/store/local-git.js";
 import { assistant, DAY, dreamFixture, NOW, session, user } from "./helpers/dream-fixtures.js";
 
 const instructions = "Review the supplied evidence.";
@@ -72,7 +73,7 @@ test("project evidence follows canonical Git roots and includes only scoped Git 
   const b = path.join(f.cwd, "two", "app");
   const linked = path.join(f.cwd, "linked");
   await Promise.all([fs.mkdir(sub, { recursive: true }), fs.mkdir(b, { recursive: true })]);
-  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnvironment(true), stdio: "pipe", windowsHide: true });
   git(a, "init");
   git(b, "init");
   git(a, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", "dream git fact");
@@ -90,6 +91,51 @@ test("project evidence follows canonical Git roots and includes only scoped Git 
   const sha = git(a, "rev-parse", "HEAD").toString().trim().slice(0, 12);
   assert.ok(batch.anchors.includes(sha));
   assert.ok(!JSON.stringify(batch.checkpoint).includes(sha));
+});
+
+test("Git evidence in both modes ignores an inherited GIT_DIR and GIT_WORK_TREE", async t => {
+  const f = await dreamFixture(t);
+  const other = path.join(f.root, "other");
+  await fs.mkdir(other);
+  for (const [cwd, subject] of [[f.cwd, "current project Git summary"], [other, "unrelated Git summary"]]) {
+    await git(["init", "--quiet"], { cwd, isolated: true });
+    await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", subject], { cwd, isolated: true });
+  }
+  const project = projectId(f.cwd)!;
+  const target: DreamTarget = { cwd: f.cwd, project, scope: "project", dir: path.join(f.dataRoot, "projects", project) };
+  const env = { GIT_DIR: path.join(other, ".git"), GIT_WORK_TREE: other };
+  for (const [key, value] of Object.entries(env)) {
+    const before = process.env[key];
+    t.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before; });
+    process.env[key] = value;
+  }
+  for (const asyncGit of [false, true]) {
+    const batch = await collectDreamBatch({ ...f, target, currentSessionId: "review", now: NOW, instructions, asyncGit });
+    assert.match(batch.text, /current project Git summary/);
+    assert.doesNotMatch(batch.text, /unrelated Git summary/);
+  }
+});
+
+test("budget-blocked sessions still count toward eligibility but do not advance until included", async t => {
+  const f = await dreamFixture(t);
+  const target: DreamTarget = { cwd: f.cwd, scope: "global", dir: path.join(f.dataRoot, "global") };
+  const maxChars = 420;
+  const options = { ...f, target, currentSessionId: "current", now: NOW, instructions, maxChars, countTarget: 3 };
+  const previous = await session({ ...f, name: "resumed-3333cccc", entries: [user("Previous question"), assistant("Previous answer")] });
+  await markDreamCheckpoint(target.dir, (await collectDreamBatch(options)).checkpoint);
+  const newExchange = [user(`Another question: ${"b".repeat(140)}`), assistant("Another answer.")];
+  await fs.appendFile(previous, `${newExchange.map(entry => JSON.stringify(entry)).join("\n")}\n`);
+  await fs.utimes(previous, (NOW + 1000) / 1000, (NOW + 1000) / 1000);
+  await session({ ...f, name: "big-1111aaaa", entries: [user(`Question: ${"a".repeat(200)}`), assistant("The first answer.")] });
+  await session({ ...f, name: "fresh-2222bbbb", entries: newExchange });
+
+  const batch = await collectDreamBatch(options);
+  assert.ok(batch.text.length < maxChars, "the integer budget is not exactly exhausted");
+  assert.deepEqual(batch.ranges.map(range => range.session), ["1111aaaa"]);
+  assert.equal(batch.eligibleSessions, 3);
+  assert.deepEqual(Object.values(batch.checkpoint.files).map(file => file.id), ["big-1111aaaa"]);
+  await markDreamCheckpoint(target.dir, batch.checkpoint);
+  assert.equal((await collectDreamBatch(options)).ranges[0]?.session, "2222bbbb");
 });
 
 test("snapshot and excerpts share the character cap; the batch stops at eight sessions", async t => {

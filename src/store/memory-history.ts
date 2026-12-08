@@ -11,6 +11,7 @@ export interface CommitBatchOptions { expectedHead: string; journalFile: string;
 export type BatchRecoveryStatus = "none" | "cleaned" | "recovered";
 
 const SCOPES = /^(global|projects\/[a-z0-9-]+)\/(STANDING\.md|dream-cursor\.json|topics\/[a-z0-9-]+\.md)$/;
+const isBatchSource = (file: string) => SCOPES.test(file) && !file.endsWith("/STANDING.md");
 const EXCLUDE = `/*\n!/global/\n/global/*\n!/global/STANDING.md\n!/global/dream-cursor.json\n!/global/topics/\n/global/topics/*\n!/global/topics/*.md\n!/projects/\n/projects/*\n!/projects/*/\n/projects/*/*\n!/projects/*/STANDING.md\n!/projects/*/dream-cursor.json\n!/projects/*/topics/\n/projects/*/topics/*\n!/projects/*/topics/*.md\n`;
 const nulPaths = (data: Buffer) => data.toString("utf8").split("\0").filter(Boolean);
 const nulData = (paths: string[]) => Buffer.from(paths.map((f) => `${f}\0`).join(""));
@@ -48,7 +49,7 @@ export class MemoryHistory {
       "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false", ...args], { cwd: this.root, isolated: true, ...options });
   }
 
-  private async enabled(): Promise<boolean> {
+  async enabled(): Promise<boolean> {
     return Boolean((await stat(this.gitDir))?.isDirectory()) && (await optionalFile(this.marker)) === FORMAT;
   }
 
@@ -60,7 +61,8 @@ export class MemoryHistory {
     const parts = file.split("/");
     let cur = this.root;
     for (const [i, part] of parts.entries()) {
-      const info = await stat((cur = path.join(cur, part)));
+      cur = path.join(cur, part);
+      const info = await stat(cur);
       if (!info) return;
       if (i === parts.length - 1 ? !info.isFile() : !info.isDirectory()) throw new Error(`Not a regular memory source: ${file}`);
     }
@@ -96,14 +98,24 @@ export class MemoryHistory {
       if (await this.enabled()) throw new Error("Local memory history is already enabled.");
       if (await stat(this.gitDir)) throw new Error("A .git directory or file already exists. It was not taken over.");
       const files = await this.baselinePaths();
-      await git(["init", "--quiet", "--template=", "--object-format=sha1", this.root], { isolated: true });
-      await this.run(["config", "--local", "user.name", "Pi Claude Memory"]);
-      await this.run(["config", "--local", "user.email", "memory@localhost"]);
-      await fs.mkdir(path.join(this.gitDir, "info"), { recursive: true });
-      await fs.writeFile(path.join(this.gitDir, "info", "exclude"), EXCLUDE);
-      if (files.length) await this.add(files);
-      await this.run(["commit", "--quiet", "--allow-empty", "-m", "memory: initial baseline"]);
-      await fs.writeFile(this.marker, FORMAT, { flag: "wx" });
+      // Reserve .git ourselves so failure cleanup never removes a pre-existing repository.
+      await fs.mkdir(this.gitDir);
+      try {
+        await git(["init", "--quiet", "--template=", "--object-format=sha1", this.root], { isolated: true });
+        await this.run(["config", "--local", "user.name", "Pi Claude Memory"]);
+        await this.run(["config", "--local", "user.email", "memory@localhost"]);
+        await fs.mkdir(path.join(this.gitDir, "info"), { recursive: true });
+        await fs.writeFile(path.join(this.gitDir, "info", "exclude"), EXCLUDE);
+        if (files.length) await this.add(files);
+        await this.run(["commit", "--quiet", "--allow-empty", "-m", "memory: initial baseline"]);
+        await fs.writeFile(this.marker, FORMAT, { flag: "wx" });
+      } catch (err) {
+        try { await fs.rm(this.gitDir, { recursive: true, force: true }); }
+        catch (cleanupErr) {
+          throw new AggregateError([err, cleanupErr], `Memory history init failed: ${String(err)}. Could not remove incomplete .git: ${String(cleanupErr)}`);
+        }
+        throw err;
+      }
     });
   }
 
@@ -111,6 +123,14 @@ export class MemoryHistory {
     if ((await this.run(["status", "--porcelain=v1", "-z", "--untracked-files=all"])).stdout.length) {
       throw new Error("Memory history has uncommitted changes. Review them in the local memory repository before writing or undoing. Nothing was changed.");
     }
+  }
+
+  cleanHead(): Promise<string> {
+    return this.locked(async () => {
+      await this.requireHistory();
+      await this.clean();
+      return this.currentHead();
+    });
   }
 
   private add(files: string[]) { return this.run(["add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nulData(files) }); }
@@ -125,10 +145,11 @@ export class MemoryHistory {
     const seen = new Set<string>();
     const files = j.files.map((item): BatchJournalFile => {
       const e = item as Record<string, unknown>;
-      if (!e || typeof e !== "object" || typeof e.path !== "string" || !SCOPES.test(e.path) || seen.has(e.path)
+      if (!e || typeof e !== "object" || typeof e.path !== "string" || seen.has(e.path)
         || (e.before !== null && typeof e.before !== "string") || typeof e.after !== "string") {
         throw new Error("Invalid Auto-Dream recovery journal entry.");
       }
+      if (!isBatchSource(e.path)) throw new Error(`Invalid Auto-Dream recovery journal path: ${e.path}`);
       seen.add(e.path);
       return { path: e.path, before: e.before, after: e.after };
     });
@@ -183,7 +204,7 @@ export class MemoryHistory {
       const planned: { abs: string; rel: string; content: string; before: string | null }[] = [];
       for (const item of options.files) {
         const rel = path.relative(this.root, item.file).split(path.sep).join("/");
-        if (!SCOPES.test(rel)) throw new Error(`Not a tracked memory source: ${rel}`);
+        if (!isBatchSource(rel)) throw new Error(`Not an allowed Auto-Dream batch source: ${rel}`);
         if (seen.has(rel)) throw new Error(`Duplicate target in batch commit: ${rel}`);
         seen.add(rel);
         await this.checkSourcePath(rel);
@@ -198,7 +219,10 @@ export class MemoryHistory {
         await this.add(relPaths);
         await this.commit(relPaths, options.subject);
       } catch (err) {
-        try { await this.recoverPendingBatchLocked(options.journalFile); } catch {}
+        try { await this.recoverPendingBatchLocked(options.journalFile); }
+        catch (rollbackErr) {
+          throw new AggregateError([err, rollbackErr], `Auto-Dream batch commit failed: ${String(err)}. Rollback failed: ${String(rollbackErr)}`);
+        }
         throw new Error(`Auto-Dream batch commit failed and was rolled back: ${String(err)}`, { cause: err });
       }
       await fs.rm(options.journalFile, { force: true });

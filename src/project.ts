@@ -16,18 +16,33 @@ export function checkoutRoot(cwd: string): string | undefined {
   }
 }
 
-export function repositoryRoot(cwd: string): string | undefined {
+function resolveRepositoryRoot(cwd: string): { root: string; commonDir: string; ambiguousLinkedWorktree: boolean } | undefined {
   const dir = checkoutRoot(cwd);
   if (!dir) return;
   const dotGit = path.join(dir, ".git");
-  if (!fs.statSync(dotGit).isFile()) return dir;
+  if (!fs.statSync(dotGit).isFile()) return { root: dir, commonDir: fs.realpathSync.native(dotGit), ambiguousLinkedWorktree: false };
   const marker = /^gitdir:\s*(.+)$/m.exec(readOptional(dotGit) ?? "");
-  if (!marker) return dir;
+  if (!marker) return { root: dir, commonDir: fs.realpathSync.native(dotGit), ambiguousLinkedWorktree: false };
   const gitDir = path.resolve(dir, marker[1].trim());
   const common = readOptional(path.join(gitDir, "commondir"))?.trim();
-  if (!common) return dir;
-  const shared = fs.realpathSync.native(path.resolve(gitDir, common));
-  return path.basename(shared) === ".git" ? path.dirname(shared) : shared;
+  const shared = fs.realpathSync.native(common ? path.resolve(gitDir, common) : gitDir);
+  if (!common) return { root: dir, commonDir: shared, ambiguousLinkedWorktree: false };
+  return path.basename(shared) === ".git"
+    ? { root: path.dirname(shared), commonDir: shared, ambiguousLinkedWorktree: false }
+    : { root: shared, commonDir: shared, ambiguousLinkedWorktree: true };
+}
+
+export function repositoryRoot(cwd: string): string | undefined {
+  return resolveRepositoryRoot(cwd)?.root;
+}
+
+export function commonGitDir(cwd: string): string | undefined {
+  const dir = resolveRepositoryRoot(cwd)?.commonDir;
+  return dir && process.platform === "win32" ? dir.toLowerCase() : dir;
+}
+
+export function isAmbiguousLinkedWorktree(cwd: string): boolean {
+  return resolveRepositoryRoot(cwd)?.ambiguousLinkedWorktree === true;
 }
 
 export function projectId(cwd: string): string | undefined {

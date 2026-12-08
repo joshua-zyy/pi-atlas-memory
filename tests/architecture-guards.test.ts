@@ -4,10 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { projectId, repositoryRoot } from "../src/project.js";
+import { MemoryHistory } from "../src/store/memory-history.js";
 import { SCHEMA_SQL } from "../src/store/schema.js";
 import { TopicStore } from "../src/store/topic-store.js";
 import { registerMemoryTools } from "../src/tools/topic-tools.js";
 import { rmTestDir } from "./helpers/cleanup.js";
+import { dreamFixture } from "./helpers/dream-fixtures.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -81,6 +84,17 @@ test("architecture guard: STANDING.md is read-only to model tools and excluded f
   assert.match(autoDreamSource, /includeStanding:\s*false/);
 });
 
+test("architecture guard: non-Git directories still support ordinary project Markdown memory", async t => {
+  const { cwd, dataRoot } = await dreamFixture(t);
+  assert.equal(repositoryRoot(cwd), undefined);
+  const project = projectId(cwd);
+  assert.ok(project);
+  const store = new TopicStore(path.join(dataRoot, "projects", project), new MemoryHistory(dataRoot));
+  await store.create("build", "Local build guide", "Run npm run build.");
+  assert.match(await store.read("build"), /Run npm run build\./);
+  await assert.rejects(fs.access(path.join(dataRoot, ".git")), { code: "ENOENT" });
+});
+
 test("architecture guard: automated tests never reference real ~/.pi/agent user data", async () => {
   const testFiles = await walkFiles(path.join(REPO_ROOT, "tests"), ".ts");
   const selfFile = path.resolve(import.meta.filename);
@@ -96,7 +110,7 @@ test("architecture guard: handlers and tools delegate memory-repo HEAD checks to
   for (const dir of ["handlers", "tools"]) {
     for (const file of await walkFiles(path.join(REPO_ROOT, "src", dir), ".ts")) {
       const source = await fs.readFile(file, "utf8");
-      assert.doesNotMatch(source, /rev-parse/, `${path.relative(REPO_ROOT, file)} must use MemoryHistory.head() instead of ad-hoc git rev-parse`);
+      assert.doesNotMatch(source, /rev-parse/, `${path.relative(REPO_ROOT, file)} must use MemoryHistory instead of ad-hoc git rev-parse`);
     }
   }
 });
