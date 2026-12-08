@@ -8,28 +8,40 @@ import { withMarkdownMutationLock } from "../../src/store/markdown-mutation-lock
 import { rmTestDirSync } from "../helpers/cleanup.js";
 
 describe("markdown mutation lock", () => {
-  it("preserves a committed result and recovers release before the next acquire", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "markdown-lock-test-"));
-    const filePath = path.join(tmpDir, "memory", "MEMORY.md");
-    const prototype = AtomicLockCoordinator.prototype as any;
-    const originalDeleteOwnedLock = prototype.deleteOwnedLock;
-    let deleteAttempts = 0;
-    prototype.deleteOwnedLock = function (key: string, token: string): void {
-      deleteAttempts++;
-      if (deleteAttempts <= 3) throw new Error("injected release failure");
-      return originalDeleteOwnedLock.call(this, key, token);
-    };
+  for (const [code, failureAttempts] of [["SQLITE_IOERR", 1], ["SQLITE_BUSY", 4]] as const) {
+    it(`preserves a committed write when release fails with ${code}, then retries on acquire`, async (t) => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "markdown-lock-test-"));
+      t.after(() => rmTestDirSync(tmpDir));
+      const filePath = path.join(tmpDir, "MEMORY.md");
+      const warn = t.mock.method(console, "warn", (..._args: unknown[]) => {});
+      const prototype = AtomicLockCoordinator.prototype as unknown as { deleteOwnedLock(key: string, token: string): void };
+      const originalDeleteOwnedLock = prototype.deleteOwnedLock;
+      const failure = Object.assign(new Error("injected release failure"), { code });
+      let failRelease = true;
+      const deletes = t.mock.method(prototype, "deleteOwnedLock", function (this: AtomicLockCoordinator, key: string, token: string) {
+        if (failRelease) throw failure;
+        originalDeleteOwnedLock.call(this, key, token);
+      });
 
-    try {
-      const first = await withMarkdownMutationLock(filePath, async () => "committed");
+      const first = await withMarkdownMutationLock(filePath, () => {
+        fs.writeFileSync(filePath, "saved");
+        return "committed";
+      });
       assert.equal(first, "committed");
+      assert.equal(fs.readFileSync(filePath, "utf8"), "saved");
+      assert.equal(deletes.mock.callCount(), failureAttempts);
+      assert.equal(warn.mock.callCount(), 1);
+      assert.ok(warn.mock.calls[0].arguments.includes(failure));
 
-      const second = await withMarkdownMutationLock(filePath, async () => "next mutation");
+      failRelease = false;
+      const second = await withMarkdownMutationLock(filePath, () => {
+        fs.appendFileSync(filePath, " again");
+        return "next mutation";
+      });
       assert.equal(second, "next mutation");
-      assert.ok(deleteAttempts >= 4);
-    } finally {
-      prototype.deleteOwnedLock = originalDeleteOwnedLock;
-      rmTestDirSync(tmpDir);
-    }
-  });
+      assert.equal(fs.readFileSync(filePath, "utf8"), "saved again");
+      assert.equal(deletes.mock.callCount(), failureAttempts + 2);
+      assert.equal(warn.mock.callCount(), 1);
+    });
+  }
 });

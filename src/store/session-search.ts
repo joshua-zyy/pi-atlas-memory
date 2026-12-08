@@ -29,7 +29,6 @@ type SearchMatch = { type: 'fts'; query: string } | { type: 'like'; terms: strin
 
 export function searchSessions(dbManager: DatabaseManager, query: string, options: SessionSearchOptions = {}): SessionSearchResult[] {
   if (!query.trim()) return [];
-  const db = dbManager.getDb();
   const { limit = 10, project, role, since } = options;
   let ftsParseError = false;
 
@@ -50,10 +49,10 @@ export function searchSessions(dbManager: DatabaseManager, query: string, option
 
     const sql = `SELECT m.session_id, s.project, m.role, m.content, m.timestamp, m.content as snippet FROM messages m JOIN sessions s ON s.id = m.session_id WHERE ${conds.join(' AND ')} ORDER BY m.timestamp DESC LIMIT ?`;
     try {
-      const rows = db.prepare(sql).all(...params, limit) as Array<{ session_id: string; project: string; role: string; content: string; timestamp: string; snippet: string }>;
+      const rows = dbManager.withCorruptionRecovery(() => dbManager.getDb().prepare(sql).all(...params, limit)) as Array<{ session_id: string; project: string; role: string; content: string; timestamp: string; snippet: string }>;
       return rows.map((r) => ({ sessionId: r.session_id, project: r.project, role: r.role, content: r.content, timestamp: r.timestamp, snippet: r.snippet }));
     } catch (err) {
-      if (match.type === 'fts' && isFts5QueryError(err)) { ftsParseError = true; return []; }
+      if (match.type === 'fts' && !DatabaseManager.isCorruptionError(err) && isFts5QueryError(err)) { ftsParseError = true; return []; }
       throw err;
     }
   };
@@ -81,5 +80,8 @@ export function searchSessions(dbManager: DatabaseManager, query: string, option
 }
 
 export function getIndexedMessageCount(dbManager: DatabaseManager): number {
-  return (dbManager.getDb().prepare('SELECT COUNT(*) as count FROM messages').get() as { count: number }).count;
+  return dbManager.withCorruptionRecovery(() => {
+    const row = dbManager.getDb().prepare('SELECT COUNT(*) as count FROM messages').get() as { count: number };
+    return row.count;
+  });
 }

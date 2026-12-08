@@ -98,6 +98,10 @@ describe('session-indexer', () => {
     assert.strictEqual(second.sessionsIndexed, 1);
     assert.strictEqual(second.sessionsSkipped, 1);
 
+    const unchanged = indexChangedSessions(dbManager, dir, { retentionCutoffMs: now - 5 * DAY_MS, excludeDirs: ['skip'] });
+    assert.strictEqual(unchanged.sessionsProcessed, 0);
+    assert.strictEqual(unchanged.sessionsSkipped, 2);
+
     // Appending to f1 triggers incremental re-index.
     fs.appendFileSync(f1, JSON.stringify({ type: 'message', id: 'a-m9', parentId: null, timestamp: '2026-05-03T00:09:00Z', message: { role: 'user', content: [{ type: 'text', text: 'appended' }] } }) + '\n');
     const third = indexChangedSessions(dbManager, dir, { retentionCutoffMs: now - 5 * DAY_MS, excludeDirs: ['skip'] });
