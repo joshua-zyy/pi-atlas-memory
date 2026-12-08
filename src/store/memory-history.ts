@@ -329,6 +329,7 @@ export class MemoryHistory {
     return this.locked(async () => {
       await this.requireHistory();
       await this.clean();
+      await this.run(["update-index", "-q", "--refresh"]);
       const target = (await this.run(["rev-parse", "--verify", `${requested}^{commit}`])).stdout.toString().trim();
       const { code } = await this.run(["merge-base", "--is-ancestor", target, "HEAD"], { accept: [1] });
       if (code) throw new Error("That commit is not in the current memory history.");
