@@ -1,71 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { isBunRuntime, loadBetterSqlite3 } from './sqlite-native.js';
-
-type StatementLike = {
-  run: (...args: unknown[]) => unknown;
-  get: (...args: unknown[]) => unknown;
-  all: (...args: unknown[]) => unknown[];
-};
+import { getSqliteDatabaseCtor } from './sqlite-native.js';
 
 type DatabaseLike = {
-  prepare: (sql: string) => StatementLike;
+  prepare: (sql: string) => { run: (...args: unknown[]) => unknown; get: (...args: unknown[]) => unknown; all: (...args: unknown[]) => unknown[] };
   exec: (sql: string) => void;
   close: () => void;
 };
 
-type DatabaseCtor = new (dbPath: string) => DatabaseLike;
-
-export interface AtomicLockOptions {
-  staleMs: number;
-}
-
-export interface AtomicLockLease {
-  token: string;
-  release: () => void;
-  /**
-   * Refresh the lease timestamp so a long-running-but-healthy holder is never
-   * mistaken for a wedged one. Returns false once the lease has been taken
-   * over, which is the holder's signal that it no longer owns the resource.
-   */
-  renew: () => boolean;
-}
-
-export interface AtomicLockCoordinatorOptions {
-  pid?: number;
-  incarnation?: string;
-  probeIncarnation?: (pid: number) => string | null;
-}
-
-let cachedDatabaseCtor: DatabaseCtor | null = null;
-
-/**
- * Resolved on first use, never at import time — see the same note in db.ts.
- * Compiled Pi cannot resolve better-sqlite3 at all, so Bun must take bun:sqlite.
- */
-function getDatabaseCtor(): DatabaseCtor {
-  if (!cachedDatabaseCtor) {
-    const require = createRequire(import.meta.url);
-    if (isBunRuntime()) {
-      const bunSqlite = require('bun:sqlite') as { Database: DatabaseCtor };
-      cachedDatabaseCtor = bunSqlite.Database;
-    } else {
-      cachedDatabaseCtor = loadBetterSqlite3({ requireImpl: require }) as DatabaseCtor;
-    }
-  }
-  return cachedDatabaseCtor;
-}
+export interface AtomicLockOptions { staleMs: number; }
+export interface AtomicLockLease { token: string; release: () => void; renew: () => boolean; }
+export interface AtomicLockCoordinatorOptions { pid?: number; incarnation?: string; probeIncarnation?: (pid: number) => string | null; }
 
 function processIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
+  try { process.kill(pid, 0); return true; }
+  catch (err) { return (err as NodeJS.ErrnoException).code !== 'ESRCH'; }
 }
 
 function probeProcessIncarnation(pid: number): string | null {
@@ -73,49 +24,21 @@ function probeProcessIncarnation(pid: number): string | null {
   if (process.platform === 'linux') {
     try {
       const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
-      const end = stat.lastIndexOf(')');
-      const fields = stat.slice(end + 2).split(' ');
-      return fields[19] || null;
-    } catch {
-      return null;
-    }
+      return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] || null;
+    } catch { return null; }
   }
-
-  if (process.platform !== 'win32') {
-    const result = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-      encoding: 'utf-8',
-      timeout: 250,
-    });
-    return result.status === 0 ? result.stdout.trim() || null : null;
-  }
-
-  const result = spawnSync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().Ticks`],
-    { encoding: 'utf-8', timeout: 500 },
-  );
-  return result.status === 0 ? result.stdout.trim() || null : null;
+  const res = process.platform === 'win32'
+    ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().Ticks`], { encoding: 'utf-8', timeout: 500 })
+    : spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf-8', timeout: 250 });
+  return res.status === 0 ? res.stdout.trim() || null : null;
 }
 
-// Deferred: probing our own incarnation spawns a helper process (powershell.exe
-// costs ~1.4s on Windows) and is only needed once a lock is actually taken.
 let currentProcessIncarnation: string | null | undefined;
-function selfIncarnation(): string | null {
-  if (currentProcessIncarnation === undefined) {
-    currentProcessIncarnation = probeProcessIncarnation(process.pid);
-  }
-  return currentProcessIncarnation;
-}
-const RELEASE_ATTEMPTS = 3;
-// Opportunistic dead-row GC: a row must be older than the grace period before
-// a dead pid makes it collectable (guards against a pid we cannot observe, and
-// against racing a holder that has just inserted its row), and each coordinator
-// sweeps at most once per interval so acquisition stays cheap.
-const DEAD_LOCK_SWEEP_GRACE_MS = 60_000;
-const DEAD_LOCK_SWEEP_INTERVAL_MS = 60_000;
+const selfIncarnation = () => (currentProcessIncarnation === undefined ? (currentProcessIncarnation = probeProcessIncarnation(process.pid)) : currentProcessIncarnation);
+
+const DEAD_LOCK_SWEEP_MS = 60_000;
 const pendingReleases = new Map<string, () => void>();
 const sharedCoordinators = new Map<string, AtomicLockCoordinator>();
-/** Every coordinator that currently holds an open connection, shared or not. */
 const openCoordinators = new Set<AtomicLockCoordinator>();
 
 export class AtomicLockCoordinator {
@@ -127,233 +50,114 @@ export class AtomicLockCoordinator {
 
   constructor(private readonly dbPath: string, options: AtomicLockCoordinatorOptions = {}) {
     this.pid = options.pid ?? process.pid;
-    this.probeIncarnation = options.probeIncarnation
-      ?? ((pid) => pid === process.pid ? selfIncarnation() : probeProcessIncarnation(pid));
-    this.incarnation = options.incarnation
-      ?? this.probeIncarnation(this.pid)
-      ?? null;
+    this.probeIncarnation = options.probeIncarnation ?? ((pid) => (pid === process.pid ? selfIncarnation() : probeProcessIncarnation(pid)));
+    this.incarnation = options.incarnation ?? this.probeIncarnation(this.pid) ?? null;
+  }
+
+  private withTx<T>(fn: (db: DatabaseLike) => T): T {
+    const db = this.open();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn(db);
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { this.discardCachedDb(); }
+      throw error;
+    }
   }
 
   tryAcquire(key: string, options: AtomicLockOptions): AtomicLockLease | null {
-    this.retryPendingReleases(key);
+    const prefix = `${path.resolve(this.dbPath)}\0${key}\0`;
+    for (const [k, release] of [...pendingReleases.entries()]) if (k.startsWith(prefix)) release();
     const token = randomUUID();
     const now = Date.now();
-    const db = this.open();
-    this.sweepDeadLocks(db, now);
-    let acquired = false;
+    this.sweepDeadLocks(this.open(), now);
 
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const owner = db.prepare(`
-          SELECT token, pid, incarnation, acquired_at
-          FROM locks
-          WHERE lock_key = ?
-        `).get(key) as { token: string; pid: number; incarnation: string | null; acquired_at: number } | undefined;
-
-        if (!owner) {
-          db.prepare(`
-            INSERT INTO locks (lock_key, token, pid, incarnation, acquired_at)
-            VALUES (?, ?, ?, ?, ?)
-          `).run(key, token, this.pid, this.incarnation, now);
-          acquired = true;
-        } else {
-          const observedIncarnation = this.probeIncarnation(owner.pid);
-          const alive = observedIncarnation !== null || processIsAlive(owner.pid);
-          const sameIncarnation = alive
-            && owner.incarnation !== null
-            && observedIncarnation !== null
-            && owner.incarnation === observedIncarnation;
-          const unknownIncarnation = alive && (owner.incarnation === null || observedIncarnation === null);
-          // A lease is reclaimable once it has been held for longer than staleMs,
-          // regardless of whether the owning process is still alive — it may be
-          // making no progress (blocked I/O, wedged, suspended) rather than dead.
-          // This is the sole backstop for that case: liveness/incarnation checks
-          // alone cannot distinguish "alive and working" from "alive and stuck".
-          // staleMs <= 0 disables time-based takeover (liveness checks only).
-          const stale = options.staleMs > 0 && now - owner.acquired_at >= options.staleMs;
-          if (stale || (!sameIncarnation && !unknownIncarnation)) {
-            db.prepare(`
-              UPDATE locks
-              SET token = ?, pid = ?, incarnation = ?, acquired_at = ?
-              WHERE lock_key = ? AND token = ?
-            `).run(token, this.pid, this.incarnation, now, key, owner.token);
-            acquired = true;
-          }
-        }
-
-        db.exec('COMMIT');
-    } catch (error) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // The transaction is still open on a connection we are about to hand
-        // to the next caller, whose BEGIN IMMEDIATE would then fail forever.
-        // Drop the handle so open() rebuilds it.
-        this.discardCachedDb();
+    const acquired = this.withTx((db) => {
+      const owner = db.prepare('SELECT token, pid, incarnation, acquired_at FROM locks WHERE lock_key = ?').get(key) as
+        { token: string; pid: number; incarnation: string | null; acquired_at: number } | undefined;
+      if (!owner) {
+        db.prepare('INSERT INTO locks (lock_key, token, pid, incarnation, acquired_at) VALUES (?, ?, ?, ?, ?)').run(key, token, this.pid, this.incarnation, now);
+        return true;
       }
-      throw error;
-    }
+      const obs = this.probeIncarnation(owner.pid);
+      const alive = obs !== null || processIsAlive(owner.pid);
+      const sameInc = alive && owner.incarnation !== null && obs !== null && owner.incarnation === obs;
+      const unknownInc = alive && (owner.incarnation === null || obs === null);
+      const stale = options.staleMs > 0 && now - owner.acquired_at >= options.staleMs;
+      if (!stale && (sameInc || unknownInc)) return false;
+      db.prepare('UPDATE locks SET token = ?, pid = ?, incarnation = ?, acquired_at = ? WHERE lock_key = ? AND token = ?')
+        .run(token, this.pid, this.incarnation, now, key, owner.token);
+      return true;
+    });
 
-    if (!acquired) return null;
-    return {
-      token,
-      release: () => this.release(key, token),
-      renew: () => this.renew(key, token),
-    };
+    return acquired ? { token, release: () => this.release(key, token), renew: () => this.renew(key, token) } : null;
   }
 
-  /**
-   * Fencing check for destructive operations that lack their own independent
-   * compare-and-swap (e.g. a plain fs.renameSync with no content/inode
-   * verification). A lease can be legitimately stolen from a stale-but-alive
-   * holder (see tryAcquire); a holder resuming after being stuck must verify
-   * it is still the current owner immediately before publishing, or abort.
-   * This narrows — it cannot fully close — the check-then-act race, since
-   * synchronous work between this call and the actual write is not atomic
-   * with it.
-   */
   isCurrentOwner(key: string, token: string): boolean {
-    const db = this.open();
-    const row = db.prepare('SELECT token FROM locks WHERE lock_key = ?').get(key) as { token: string } | undefined;
+    const row = this.open().prepare('SELECT token FROM locks WHERE lock_key = ?').get(key) as { token: string } | undefined;
     return row?.token === token;
   }
 
-  /**
-   * Extend a held lease. A holder whose work legitimately outlives staleMs
-   * (a consolidation child can run for minutes) must beat periodically or a
-   * peer will reclaim the lease out from under it. Beating also lets staleMs
-   * stay short, so a holder that stops making progress is reclaimed in
-   * seconds instead of after its worst-case runtime.
-   *
-   * Token-fenced: a lease that has already been taken over renews nothing and
-   * returns false.
-   */
   renew(key: string, token: string): boolean {
-    const db = this.open();
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.withTx((db) => {
       const owner = db.prepare('SELECT token FROM locks WHERE lock_key = ?').get(key) as { token: string } | undefined;
-      const owned = owner?.token === token;
-      if (owned) {
-        db.prepare('UPDATE locks SET acquired_at = ? WHERE lock_key = ? AND token = ?').run(Date.now(), key, token);
-      }
-      db.exec('COMMIT');
-      return owned;
-    } catch (error) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        this.discardCachedDb();
-      }
-      throw error;
-    }
+      if (owner?.token !== token) return false;
+      db.prepare('UPDATE locks SET acquired_at = ? WHERE lock_key = ? AND token = ?').run(Date.now(), key, token);
+      return true;
+    });
   }
 
   release(key: string, token: string): void {
-    const pendingKey = this.pendingReleaseKey(key, token);
-    for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt++) {
+    const pendingKey = `${path.resolve(this.dbPath)}\0${key}\0${token}`;
+    for (let i = 0; i < 3; i++) {
       try {
         this.deleteOwnedLock(key, token);
         pendingReleases.delete(pendingKey);
         return;
-      } catch {
-      }
+      } catch {}
     }
     pendingReleases.set(pendingKey, () => this.release(key, token));
   }
 
   private deleteOwnedLock(key: string, token: string): void {
-    const db = this.open();
-    db.prepare('DELETE FROM locks WHERE lock_key = ? AND token = ?').run(key, token);
+    this.open().prepare('DELETE FROM locks WHERE lock_key = ? AND token = ?').run(key, token);
   }
 
-  /**
-   * Delete rows whose holder process is gone.
-   *
-   * Without this, a row is only ever reclaimed by a peer that asks for the
-   * same lock key again. A key belonging to an identity that never returns
-   * (a deleted project, a one-shot `pi -p` run) leaks its row forever, and a
-   * much later session using that identity pays a spurious wait.
-   *
-   * A dead process can never release or renew its lease, so deleting its row
-   * is always safe. Probing happens outside any transaction and the DELETE is
-   * fenced on (token, acquired_at) so a row re-taken in between is left alone.
-   */
   private sweepDeadLocks(db: DatabaseLike, now: number): void {
-    if (now - this.lastSweepMs < DEAD_LOCK_SWEEP_INTERVAL_MS) return;
+    if (now - this.lastSweepMs < DEAD_LOCK_SWEEP_MS) return;
     this.lastSweepMs = now;
     try {
-      const rows = db
-        .prepare('SELECT lock_key, token, pid, acquired_at FROM locks WHERE acquired_at <= ?')
-        .all(now - DEAD_LOCK_SWEEP_GRACE_MS) as Array<{
-          lock_key: string;
-          token: string;
-          pid: number;
-          acquired_at: number;
-        }>;
-      const dead = rows.filter((row) => this.holderIsGone(row.pid));
-      if (dead.length === 0) return;
+      const rows = db.prepare('SELECT lock_key, token, pid, acquired_at FROM locks WHERE acquired_at <= ?')
+        .all(now - DEAD_LOCK_SWEEP_MS) as Array<{ lock_key: string; token: string; pid: number; acquired_at: number }>;
       const remove = db.prepare('DELETE FROM locks WHERE lock_key = ? AND token = ? AND acquired_at = ?');
-      for (const row of dead) {
-        remove.run(row.lock_key, row.token, row.acquired_at);
+      for (const r of rows) {
+        if (Number.isSafeInteger(r.pid) && r.pid > 0 && r.pid !== this.pid && !processIsAlive(r.pid) && this.probeIncarnation(r.pid) === null) {
+          remove.run(r.lock_key, r.token, r.acquired_at);
+        }
       }
-    } catch {
-      // GC is best-effort — never fail an acquisition because of it.
-    }
-  }
-
-  /** Same liveness test tryAcquire steals on, cheapest check first. */
-  private holderIsGone(pid: number): boolean {
-    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-    if (pid === this.pid) return false;
-    if (processIsAlive(pid)) return false;
-    return this.probeIncarnation(pid) === null;
-  }
-
-  private retryPendingReleases(key: string): void {
-    const prefix = `${path.resolve(this.dbPath)}\0${key}\0`;
-    for (const [pendingKey, release] of [...pendingReleases.entries()]) {
-      if (pendingKey.startsWith(prefix)) release();
-    }
-  }
-
-  private pendingReleaseKey(key: string, token: string): string {
-    return `${path.resolve(this.dbPath)}\0${key}\0${token}`;
+    } catch {}
   }
 
   private discardCachedDb(): void {
     const db = this.cachedDb;
     this.cachedDb = null;
     openCoordinators.delete(this);
-    if (db) {
-      try { db.close(); } catch {}
-    }
+    if (db) try { db.close(); } catch {}
   }
 
   private open(): DatabaseLike {
     if (this.cachedDb) return this.cachedDb;
     fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     const existed = fs.existsSync(this.dbPath);
-    const db = new (getDatabaseCtor())(this.dbPath);
+    const db = new (getSqliteDatabaseCtor())(this.dbPath) as DatabaseLike;
     try {
-      db.exec(`
-        PRAGMA busy_timeout = 5000;
-        PRAGMA journal_mode = WAL;
-        CREATE TABLE IF NOT EXISTS locks (
-          lock_key TEXT PRIMARY KEY,
-          token TEXT NOT NULL,
-          pid INTEGER NOT NULL,
-          incarnation TEXT,
-          acquired_at INTEGER NOT NULL
-        );
-      `);
-      const columns = db.prepare('PRAGMA table_info(locks)').all() as Array<{ name: string }>;
-      if (!columns.some(({ name }) => name === 'incarnation')) {
-        try {
-          db.exec('ALTER TABLE locks ADD COLUMN incarnation TEXT');
-        } catch (error) {
-          const refreshed = db.prepare('PRAGMA table_info(locks)').all() as Array<{ name: string }>;
-          if (!refreshed.some(({ name }) => name === 'incarnation')) throw error;
+      db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS locks (lock_key TEXT PRIMARY KEY, token TEXT NOT NULL, pid INTEGER NOT NULL, incarnation TEXT, acquired_at INTEGER NOT NULL);');
+      const cols = db.prepare('PRAGMA table_info(locks)').all() as Array<{ name: string }>;
+      if (!cols.some(({ name }) => name === 'incarnation')) {
+        try { db.exec('ALTER TABLE locks ADD COLUMN incarnation TEXT'); } catch (err) {
+          if (!(db.prepare('PRAGMA table_info(locks)').all() as Array<{ name: string }>).some(({ name }) => name === 'incarnation')) throw err;
         }
       }
       if (!existed) fs.chmodSync(this.dbPath, 0o600);
@@ -366,37 +170,15 @@ export class AtomicLockCoordinator {
     }
   }
 
-  /**
-   * Process-wide coordinator for `dbPath`.
-   *
-   * Each instance now pins its SQLite connection for its own lifetime, so a
-   * caller that constructs a fresh coordinator per operation would leak one
-   * open WAL connection per call. Every default-options caller must share.
-   * The option-carrying constructor stays public for tests, which pass a
-   * synthetic pid/incarnation that a dbPath-keyed cache would silently ignore.
-   */
   static shared(dbPath: string): AtomicLockCoordinator {
     const key = path.resolve(dbPath);
-    let coordinator = sharedCoordinators.get(key);
-    if (!coordinator) {
-      coordinator = new AtomicLockCoordinator(dbPath);
-      sharedCoordinators.set(key, coordinator);
-    }
-    return coordinator;
+    let c = sharedCoordinators.get(key);
+    if (!c) sharedCoordinators.set(key, (c = new AtomicLockCoordinator(dbPath)));
+    return c;
   }
 
-  /**
-   * Close every coordinator connection this process holds open.
-   *
-   * Windows refuses to delete a directory while any file inside it is still
-   * open, so anything that removes a store directory (tests, maintenance
-   * tooling) has to drop the pinned connections first — including the ones
-   * created directly via `new AtomicLockCoordinator(...)`, which the shared
-   * registry does not know about. Later calls open fresh connections, so
-   * callers do not need to re-register anything.
-   */
   static closeHandles(): void {
-    for (const coordinator of [...openCoordinators]) coordinator.discardCachedDb();
+    for (const c of [...openCoordinators]) c.discardCachedDb();
     openCoordinators.clear();
     sharedCoordinators.clear();
   }

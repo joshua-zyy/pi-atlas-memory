@@ -25,15 +25,11 @@ export default function memory(pi: ExtensionAPI): void {
   const global = new TopicStore(path.join(DATA_ROOT, "global"), history);
   const pins = (store: TopicStore) => new StandingInstructions(store.standingFile, undefined, undefined, undefined, history);
   const standing = pins(global);
-  const projectFor = (cwd: string) => {
-    const id = projectId(cwd);
-    return id ? { id, store: new TopicStore(path.join(DATA_ROOT, "projects", id), history) } : undefined;
-  };
+  const projectFor = (cwd: string) => { const id = projectId(cwd); return id ? { id, store: new TopicStore(path.join(DATA_ROOT, "projects", id), history) } : undefined; };
   const db = new DatabaseManager(DATA_ROOT);
   const backfill: SessionBackfillState = { inProgress: false, promise: null };
   const live: SessionLiveIndexState = { inProgress: false, promise: null };
-  let closed = false;
-  let snapshot: Record<string, string> = {};
+  let closed = false, snapshot: Record<string, string> = {};
   db.setOpenGuard(() => { if (closed) throw new Error(DATABASE_CLOSED_MESSAGE); });
 
   registerMemoryTools(pi, global, projectFor);
@@ -41,42 +37,27 @@ export default function memory(pi: ExtensionAPI): void {
   registerMemoryCheckCommand(pi, projectFor);
   registerDreamCommand(pi, DATA_ROOT, SESSIONS_DIR, history);
   registerAutoDream(pi, DATA_ROOT, SESSIONS_DIR, history, autoDream);
-  registerStandingPinCommand(pi, standing, cwd => {
-    const project = projectFor(cwd)?.store;
-    return project && pins(project);
-  });
+  registerStandingPinCommand(pi, standing, (cwd) => { const p = projectFor(cwd)?.store; return p && pins(p); });
   registerSessionSearchTool(pi, db, config, { sessionsDir: SESSIONS_DIR, beforeSearch: () => joinSessionBackfill(backfill) });
   if (config.variant === "legacy") registerIndexSessionsCommand(pi, db, SESSIONS_DIR);
 
-  pi.on("session_start", async (_event, ctx) => {
-    const project = projectFor(ctx.cwd)?.store;
-    snapshot = await captureMemoryPrompt(global, standing, project);
+  pi.on("session_start", async (_ev, ctx) => {
+    snapshot = await captureMemoryPrompt(global, standing, projectFor(ctx.cwd)?.store);
     if (config.variant === "legacy") {
-      scheduleSessionBackfill(db, SESSIONS_DIR, {
-        state: backfill,
-        notify: (message, level) => { if (level !== "info") ctx.ui.notify(message, level); },
-      });
+      scheduleSessionBackfill(db, SESSIONS_DIR, { state: backfill, notify: (msg, level) => { if (level !== "info") ctx.ui.notify(msg, level); } });
     }
   });
-
-  pi.on("before_agent_start", (event) => {
-    Object.assign(event.systemPromptOptions.sections, snapshot);
-  });
+  pi.on("before_agent_start", (ev) => { Object.assign(ev.systemPromptOptions.sections, snapshot); });
 
   if (config.variant === "legacy") {
-    const warn = (error: unknown) => reportLiveSessionIndexError(error, console.warn);
-    pi.on("message_end", (_event, ctx) => {
-      scheduleLiveSessionIndex(db, ctx.sessionManager, { state: live, onError: warn });
-    });
-    pi.on("session_shutdown", async (_event, ctx) => {
+    const warn = (err: unknown) => reportLiveSessionIndexError(err, console.warn);
+    pi.on("message_end", (_ev, ctx) => { scheduleLiveSessionIndex(db, ctx.sessionManager, { state: live, onError: warn }); });
+    pi.on("session_shutdown", async (_ev, ctx) => {
       closeLiveSessionIndex(live);
       try {
         await Promise.all([joinSessionBackfill(backfill), waitForLiveSessionIndex(undefined, live)]);
         indexLiveSession(db, ctx.sessionManager);
-      } finally {
-        closed = true;
-        db.close();
-      }
+      } finally { closed = true; db.close(); }
     });
   }
 }

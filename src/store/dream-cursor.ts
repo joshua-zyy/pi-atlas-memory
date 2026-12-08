@@ -8,33 +8,19 @@ import { atomicWrite, optionalFile } from "./topic-store.js";
 export const DREAM_REVIEW_ENTRY = "pi-claude-memory-dream-review";
 export const DREAM_PENDING_ENTRY = "pi-claude-memory-dream-pending";
 
-export interface DreamPosition {
-  id: string;
-  lastLine: number;
-  size: number;
-  mtimeMs: number;
-  complete: boolean;
+export interface DreamPosition { id: string; lastLine: number; size: number; mtimeMs: number; complete: boolean; }
+interface DreamCursor { since: number; files: Record<string, DreamPosition>; }
+export interface DreamCheckpoint extends DreamCursor { base: string; }
+
+function validCursor(v: unknown): v is DreamCursor {
+  if (!v || typeof v !== "object" || !("since" in v) || !Number.isFinite(v.since)
+    || !("files" in v) || !v.files || typeof v.files !== "object" || Array.isArray(v.files)) return false;
+  return Object.values(v.files).every((p) => p && typeof p.id === "string"
+    && Number.isSafeInteger(p.lastLine) && p.lastLine > 0 && Number.isSafeInteger(p.size) && p.size > 0
+    && Number.isFinite(p.mtimeMs) && typeof p.complete === "boolean");
 }
 
-interface DreamCursor {
-  since: number;
-  files: Record<string, DreamPosition>;
-}
-
-export interface DreamCheckpoint extends DreamCursor {
-  base: string;
-}
-
-function validCursor(value: unknown): value is DreamCursor {
-  if (!value || typeof value !== "object" || !("since" in value) || !Number.isFinite(value.since)
-      || !("files" in value) || !value.files || typeof value.files !== "object" || Array.isArray(value.files)) return false;
-  return Object.values(value.files).every(pos => pos && typeof pos.id === "string"
-    && Number.isSafeInteger(pos.lastLine) && pos.lastLine > 0
-    && Number.isSafeInteger(pos.size) && pos.size > 0 && Number.isFinite(pos.mtimeMs)
-    && typeof pos.complete === "boolean");
-}
-
-function cursorPath(scopeDir: string) { return path.join(scopeDir, "dream-cursor.json"); }
+const cursorPath = (scopeDir: string) => path.join(scopeDir, "dream-cursor.json");
 
 export async function readDreamCursor(scopeDir: string, since: number): Promise<DreamCheckpoint> {
   const raw = await optionalFile(cursorPath(scopeDir));

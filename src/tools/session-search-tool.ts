@@ -2,8 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { DatabaseManager } from '../store/db.js';
 import { searchSessions, getIndexedMessageCount } from '../store/session-search.js';
-import { searchSessionAnchors } from '../store/session-anchor-search.js';
-import type { SessionAnchorRange, SessionAnchorSearchResult } from '../store/session-anchor-search.js';
+import { searchSessionAnchors, type SessionAnchorRange } from '../store/session-anchor-search.js';
 import type { SessionSearchConfig } from '../types.js';
 import { SESSIONS_DIR } from '../paths.js';
 import { createSharedToolResultRenderer } from './shared-output-view.js';
@@ -21,225 +20,106 @@ interface SearchResult {
   ranges?: SessionAnchorRange[];
 }
 
-interface SessionSearchToolOptions {
-  sessionsDir?: string;
-  beforeSearch?: () => Promise<void>;
-}
+const DEFAULT_SNIPPET = 1_200;
+const MAX_SNIPPET = 4_000;
+const MAX_OUTPUT = 50 * 1024;
 
-const DEFAULT_LEGACY_SNIPPET_CHARS = 1_200;
-const MAX_LEGACY_SNIPPET_CHARS = 4_000;
-const MAX_LEGACY_OUTPUT_CHARS = 50 * 1024;
+const textReply = (text: string, details: SearchResult) => ({ content: [{ type: 'text' as const, text }], details });
 
-function truncateLegacySnippet(text: string, maxChars: number): { text: string; truncated: boolean } {
-  if (text.length <= maxChars) return { text, truncated: false };
-  return {
-    text: `${text.slice(0, maxChars)}\n... (truncated, ${text.length} chars total — refine the query or increase snippetChars)`,
-    truncated: true,
-  };
-}
-
-function capLegacyOutput(text: string): { text: string; truncated: boolean } {
-  if (text.length <= MAX_LEGACY_OUTPUT_CHARS) return { text, truncated: false };
+function capOutput(text: string): { text: string; truncated: boolean } {
+  if (text.length <= MAX_OUTPUT) return { text, truncated: false };
   const suffix = `\n... (output truncated, ${text.length} chars total — refine the query or lower the result limit)`;
-  return {
-    text: `${text.slice(0, MAX_LEGACY_OUTPUT_CHARS - suffix.length)}${suffix}`,
-    truncated: true,
-  };
+  return { text: `${text.slice(0, MAX_OUTPUT - suffix.length)}${suffix}`, truncated: true };
 }
 
 export function registerSessionSearchTool(
   pi: ExtensionAPI,
   dbManager: DatabaseManager,
-  sessionSearchConfig: SessionSearchConfig = { variant: 'legacy' },
-  options: SessionSearchToolOptions = {},
+  config: SessionSearchConfig = { variant: 'legacy' },
+  options: { sessionsDir?: string; beforeSearch?: () => Promise<void> } = {},
 ): void {
-  if (sessionSearchConfig.variant === 'anchors') {
-    registerAnchorSessionSearchTool(pi, options.sessionsDir ?? SESSIONS_DIR);
+  const renderResult = createSharedToolResultRenderer(searchResultView);
+
+  if (config.variant === 'anchors') {
+    const sessionsDir = options.sessionsDir ?? SESSIONS_DIR;
+    pi.registerTool({
+      name: 'session_search',
+      label: 'Session Search',
+      description: "Search Pi session JSONL files in anchor mode using a Markdown request (from/to/cwd/limit + all/any/exclude: all terms must match, any requires at least one listed term, and exclude removes matching ranges). Output is plain text: count, optional message, then anchors as path:startLine-endLine with a short reason.\nExample:\nfrom: 2026-05-14\nto: 2026-05-15\nall:\n- alpha",
+      promptSnippet: 'Search past session JSONL files for compact source anchors',
+      promptGuidelines: [
+        'Use session_search with markdown only when the session search anchor mode is configured.',
+        'Use all for required terms, any for alternatives, and exclude for terms that must not appear in a returned range.',
+      ],
+      renderResult,
+      parameters: Type.Object({ markdown: Type.String({ description: 'Markdown request with optional from/to/cwd/limit fields and all/any/exclude lists.' }) }),
+      execute: async (_id, args: { markdown: string }) => {
+        if (!args.markdown?.trim()) return textReply('markdown is required', { success: false, message: 'markdown is required' });
+        const res = searchSessionAnchors(args.markdown, { sessionsDir });
+        if (!res.success) {
+          const message = res.message ?? 'Anchor session search failed.';
+          return textReply(message, { success: false, message });
+        }
+        const lines = [`count: ${res.ranges.length}`];
+        if (res.message) lines.push(`message: ${res.message}`);
+        if (res.ranges.length) {
+          lines.push('anchors:');
+          for (const r of res.ranges) {
+            const oneLine = r.reason ? r.reason.replace(/\s+/g, ' ').trim() : '';
+            const reason = oneLine.length <= 180 ? oneLine : `${oneLine.slice(0, 177)}...`;
+            lines.push(reason ? `- ${r.path}:${r.startLine}-${r.endLine} — ${reason}` : `- ${r.path}:${r.startLine}-${r.endLine}`);
+          }
+        }
+        const output = lines.join('\n');
+        return textReply(output, { success: true, count: res.ranges.length, message: res.message, output, ranges: res.ranges });
+      },
+    });
     return;
   }
 
-  registerLegacySessionSearchTool(pi, dbManager, options.beforeSearch ?? (async () => {}));
-}
-
-function registerAnchorSessionSearchTool(pi: ExtensionAPI, sessionsDir: string): void {
+  const beforeSearch = options.beforeSearch ?? (async () => {});
   pi.registerTool({
     name: 'session_search',
     label: 'Session Search',
-    description: `Search Pi session JSONL files in the opt-in anchor mode using a Markdown request.
-
-This mode accepts only a markdown request. Supported scalar fields are from, to, cwd, and limit. Supported list sections are all, any, and exclude: all terms must match, any requires at least one listed term, and exclude removes matching ranges. It returns compact JSONL line-range anchors, not summaries or previews. Output is plain text: count, optional message, then anchors as path:startLine-endLine with a short reason.
-
-Example:
-from: 2026-05-14
-to: 2026-05-15
-cwd: /path/to/project
-limit: 20
-
-all:
-- alpha
-
-any:
-- beta
-- gamma
-
-exclude:
-- delta`,
-    promptSnippet: 'Search past session JSONL files for compact source anchors',
-    promptGuidelines: [
-      'Use session_search with markdown only when the session search anchor mode is configured.',
-      'Request source anchors, not summaries or previews.',
-      'Use all for required terms, any for alternatives, and exclude for terms that must not appear in a returned range.',
-    ],
-    renderResult: createSharedToolResultRenderer(searchResultView),
-    parameters: Type.Object({
-      markdown: Type.String({ description: 'Markdown request with optional from/to/cwd/limit fields and all/any/exclude lists.' }),
-    }),
-    execute: async (_id: string, args: { markdown: string }) => {
-      const markdown = args.markdown;
-
-      if (!markdown || markdown.trim().length === 0) {
-        const result: SearchResult = { success: false, message: 'markdown is required' };
-        return { content: [{ type: 'text' as const, text: result.message! }], details: result };
-      }
-
-      const searchResult = searchSessionAnchors(markdown, { sessionsDir });
-      if (!searchResult.success) {
-        const result: SearchResult = { success: false, message: searchResult.message ?? 'Anchor session search failed.' };
-        return { content: [{ type: 'text' as const, text: result.message! }], details: result };
-      }
-
-      const output = formatAnchorSearchOutput(searchResult);
-      const result: SearchResult = {
-        success: true,
-        count: searchResult.ranges.length,
-        message: searchResult.message,
-        output,
-        ranges: searchResult.ranges,
-      };
-      return { content: [{ type: 'text' as const, text: output }], details: result };
-    },
-  });
-}
-
-function formatAnchorSearchOutput(searchResult: SessionAnchorSearchResult): string {
-  const lines = [`count: ${searchResult.ranges.length}`];
-  if (searchResult.message) lines.push(`message: ${searchResult.message}`);
-  if (searchResult.ranges.length > 0) {
-    lines.push("anchors:");
-    for (const range of searchResult.ranges) {
-      const anchor = `${range.path}:${range.startLine}-${range.endLine}`;
-      const reason = compactReason(range.reason);
-      lines.push(reason ? `- ${anchor} — ${reason}` : `- ${anchor}`);
-    }
-  }
-  return lines.join("\n");
-}
-
-function compactReason(reason: string | undefined): string {
-  if (!reason) return "";
-  const oneLine = reason.replace(/\s+/g, " ").trim();
-  return oneLine.length <= 180 ? oneLine : `${oneLine.slice(0, 177)}...`;
-}
-
-function registerLegacySessionSearchTool(pi: ExtensionAPI, dbManager: DatabaseManager, beforeSearch: () => Promise<void>): void {
-  pi.registerTool({
-    name: 'session_search',
-    label: 'Session Search',
-    description: `Search across past Pi coding sessions for relevant conversation context. Use this when the user asks about previous discussions, past work, or when you need context from earlier sessions.
-
-Examples:
-- "What did we discuss about auth last week?"
-- "Find the PR where we fixed the test hang"
-- "What approach did we take for the database migration?"
-
-Returns bounded conversation snippets with session dates and project context. Large messages are truncated with their original character count.`,
+    description: 'Search across past Pi coding sessions for relevant conversation context. Returns bounded conversation snippets with session dates and project context.',
     promptSnippet: 'Search past conversations for relevant context',
-    promptGuidelines: [
-      'Use session_search when the user asks about previous discussions or past work.',
-      'Use session_search when you need context from earlier sessions.',
-    ],
-    renderResult: createSharedToolResultRenderer(searchResultView),
+    promptGuidelines: ['Use session_search when the user asks about previous discussions or past work.'],
+    renderResult,
     parameters: Type.Object({
       query: Type.String({ description: 'Search query. Use natural language or specific terms.' }),
       project: Type.Optional(Type.String({ description: 'Filter by project name (optional).' })),
       role: Type.Optional(Type.Union([Type.Literal('user'), Type.Literal('assistant')], { description: 'Filter by message role (optional).' })),
-      limit: Type.Optional(Type.Number({
-        description: 'Maximum results to return (default: 10, min: 1, max: 20).',
-        minimum: 1,
-        maximum: 20,
-      })),
-      snippetChars: Type.Optional(Type.Number({
-        description: `Maximum characters per result snippet (default: ${DEFAULT_LEGACY_SNIPPET_CHARS}, max: ${MAX_LEGACY_SNIPPET_CHARS}).`,
-        minimum: 100,
-        maximum: MAX_LEGACY_SNIPPET_CHARS,
-      })),
+      limit: Type.Optional(Type.Number({ description: 'Maximum results to return (default: 10, min: 1, max: 20).', minimum: 1, maximum: 20 })),
+      snippetChars: Type.Optional(Type.Number({ description: `Maximum characters per result snippet (default: ${DEFAULT_SNIPPET}, max: ${MAX_SNIPPET}).`, minimum: 100, maximum: MAX_SNIPPET })),
     }),
-    execute: async (_id: string, args: { query: string; project?: string; role?: string; limit?: number; snippetChars?: number }) => {
-      const query = args.query;
-      const project = args.project;
-      const role = args.role;
-      const requestedLimit = Number.isFinite(args.limit) ? Math.floor(args.limit!) : 10;
-      const limit = Math.min(Math.max(requestedLimit, 1), 20);
-      const requestedSnippetChars = Number.isFinite(args.snippetChars)
-        ? Math.floor(args.snippetChars!)
-        : DEFAULT_LEGACY_SNIPPET_CHARS;
-      const snippetChars = Math.min(Math.max(requestedSnippetChars, 100), MAX_LEGACY_SNIPPET_CHARS);
-
-      if (!query || query.trim().length === 0) {
-        const result: SearchResult = { success: false, message: 'query is required' };
-        return { content: [{ type: 'text' as const, text: result.message! }], details: result };
-      }
+    execute: async (_id, args: { query: string; project?: string; role?: string; limit?: number; snippetChars?: number }) => {
+      if (!args.query?.trim()) return textReply('query is required', { success: false, message: 'query is required' });
+      const limit = Math.min(Math.max(Number.isFinite(args.limit) ? Math.floor(args.limit!) : 10, 1), 20);
+      const snippetChars = Math.min(Math.max(Number.isFinite(args.snippetChars) ? Math.floor(args.snippetChars!) : DEFAULT_SNIPPET, 100), MAX_SNIPPET);
 
       await beforeSearch();
-      const totalMessages = getIndexedMessageCount(dbManager);
-      if (totalMessages === 0) {
-        const result: SearchResult = { success: false, message: 'No sessions indexed yet. Run /memory-index-sessions to import past sessions.' };
-        return { content: [{ type: 'text' as const, text: result.message! }], details: result };
+      if (getIndexedMessageCount(dbManager) === 0) {
+        const msg = 'No sessions indexed yet. Run /memory-index-sessions to import past sessions.';
+        return textReply(msg, { success: false, message: msg });
       }
 
-      const results = searchSessions(dbManager, query, { project, role, limit });
-
-      if (results.length === 0) {
-        const output = capLegacyOutput('No results found. Try a different search term or broader query.');
-        const result: SearchResult = {
-          success: true,
-          count: 0,
-          message: output.text,
-          outputChars: output.text.length,
-          outputTruncated: output.truncated,
-        };
-        return { content: [{ type: 'text' as const, text: output.text }], details: result };
+      const results = searchSessions(dbManager, args.query, { project: args.project, role: args.role, limit });
+      if (!results.length) {
+        const out = capOutput('No results found. Try a different search term or broader query.');
+        return textReply(out.text, { success: true, count: 0, message: out.text, outputChars: out.text.length, outputTruncated: out.truncated });
       }
 
-      const blocks: string[] = [`Found ${results.length} results for "${query}":`];
+      const blocks = [`Found ${results.length} results for "${args.query}":`];
       let truncatedCount = 0;
-
       for (const r of results) {
-        const date = new Date(r.timestamp).toLocaleDateString('en-US', {
-          year: 'numeric',
-          month: 'short',
-          day: 'numeric',
-        });
-
-        const snippet = truncateLegacySnippet(r.snippet, snippetChars);
-        if (snippet.truncated) truncatedCount += 1;
-        blocks.push([
-          '---',
-          `📅 ${date} | 📁 ${r.project} | ${r.role === 'user' ? '👤 User' : '🤖 Assistant'}`,
-          snippet.text,
-        ].join('\n'));
+        const date = new Date(r.timestamp).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+        const truncated = r.snippet.length > snippetChars;
+        if (truncated) truncatedCount++;
+        const text = truncated ? `${r.snippet.slice(0, snippetChars)}\n... (truncated, ${r.snippet.length} chars total — refine the query or increase snippetChars)` : r.snippet;
+        blocks.push(`---\n📅 ${date} | 📁 ${r.project} | ${r.role === 'user' ? '👤 User' : '🤖 Assistant'}\n${text}`);
       }
-
-      const output = capLegacyOutput(blocks.join('\n\n').trim());
-      const finalResult: SearchResult = {
-        success: true,
-        count: results.length,
-        truncatedCount,
-        snippetChars,
-        outputChars: output.text.length,
-        outputTruncated: output.truncated,
-      };
-      return { content: [{ type: 'text' as const, text: output.text }], details: finalResult };
+      const out = capOutput(blocks.join('\n\n').trim());
+      return textReply(out.text, { success: true, count: results.length, truncatedCount, snippetChars, outputChars: out.text.length, outputTruncated: out.truncated });
     },
   });
 }

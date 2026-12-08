@@ -4,60 +4,21 @@ import { git } from "./local-git.js";
 import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
 import { TopicStore, atomicWrite, optionalFile } from "./topic-store.js";
 
-export interface BatchFileWrite {
-  file: string;
-  content: string;
-}
-
-export interface BatchJournalFile {
-  path: string;
-  before: string | null;
-  after: string;
-}
-
-export interface BatchJournal {
-  version: 1;
-  baselineHead: string;
-  commitSubject: string;
-  files: BatchJournalFile[];
-}
-
-export interface CommitBatchOptions {
-  expectedHead: string;
-  journalFile: string;
-  subject: string;
-  files: BatchFileWrite[];
-  verify?: () => Promise<void>;
-}
-
+export interface BatchFileWrite { file: string; content: string; }
+export interface BatchJournalFile { path: string; before: string | null; after: string; }
+export interface BatchJournal { version: 1; baselineHead: string; commitSubject: string; files: BatchJournalFile[]; }
+export interface CommitBatchOptions { expectedHead: string; journalFile: string; subject: string; files: BatchFileWrite[]; verify?: () => Promise<void>; }
 export type BatchRecoveryStatus = "none" | "cleaned" | "recovered";
 
 const SCOPES = /^(global|projects\/[a-z0-9-]+)\/(STANDING\.md|dream-cursor\.json|topics\/[a-z0-9-]+\.md)$/;
-const EXCLUDE = `/*
-!/global/
-/global/*
-!/global/STANDING.md
-!/global/dream-cursor.json
-!/global/topics/
-/global/topics/*
-!/global/topics/*.md
-!/projects/
-/projects/*
-!/projects/*/
-/projects/*/*
-!/projects/*/STANDING.md
-!/projects/*/dream-cursor.json
-!/projects/*/topics/
-/projects/*/topics/*
-!/projects/*/topics/*.md
-`;
+const EXCLUDE = `/*\n!/global/\n/global/*\n!/global/STANDING.md\n!/global/dream-cursor.json\n!/global/topics/\n/global/topics/*\n!/global/topics/*.md\n!/projects/\n/projects/*\n!/projects/*/\n/projects/*/*\n!/projects/*/STANDING.md\n!/projects/*/dream-cursor.json\n!/projects/*/topics/\n/projects/*/topics/*\n!/projects/*/topics/*.md\n`;
 const nulPaths = (data: Buffer) => data.toString("utf8").split("\0").filter(Boolean);
-const nulData = (paths: string[]) => Buffer.from(paths.map(file => `${file}\0`).join(""));
+const nulData = (paths: string[]) => Buffer.from(paths.map((f) => `${f}\0`).join(""));
 const FORMAT = "pi-memory-history-v1\n";
 
 async function stat(file: string) {
   try { return await fs.lstat(file); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
 }
 
 async function entries(dir: string) {
@@ -88,8 +49,7 @@ export class MemoryHistory {
   }
 
   private async enabled(): Promise<boolean> {
-    if (!(await stat(this.gitDir))?.isDirectory()) return false;
-    return (await optionalFile(this.marker)) === FORMAT;
+    return Boolean((await stat(this.gitDir))?.isDirectory()) && (await optionalFile(this.marker)) === FORMAT;
   }
 
   private async requireHistory() {
@@ -98,44 +58,32 @@ export class MemoryHistory {
 
   private async checkSourcePath(file: string) {
     const parts = file.split("/");
-    let current = this.root;
-    for (const [index, part] of parts.entries()) {
-      current = path.join(current, part);
-      const info = await stat(current);
+    let cur = this.root;
+    for (const [i, part] of parts.entries()) {
+      const info = await stat((cur = path.join(cur, part)));
       if (!info) return;
-      if (index === parts.length - 1 ? !info.isFile() : !info.isDirectory()) {
-        throw new Error(`Not a regular memory source: ${file}`);
-      }
+      if (i === parts.length - 1 ? !info.isFile() : !info.isDirectory()) throw new Error(`Not a regular memory source: ${file}`);
     }
   }
 
   async requireGit() { await git(["--version"], { isolated: true }); }
-
-  private async currentHead(): Promise<string> {
-    return (await this.run(["rev-parse", "--verify", "HEAD"])).stdout.toString("utf8").trim();
-  }
-
-  async head(): Promise<string | undefined> {
-    if (!await this.enabled()) return undefined;
-    return this.currentHead();
-  }
+  private async currentHead(): Promise<string> { return (await this.run(["rev-parse", "--verify", "HEAD"])).stdout.toString("utf8").trim(); }
+  async head(): Promise<string | undefined> { return (await this.enabled()) ? this.currentHead() : undefined; }
 
   private async baselinePaths(): Promise<string[]> {
-    const projects = (await entries(path.join(this.root, "projects"))).filter(entry => /^[a-z0-9-]+$/.test(entry.name));
-    const scopes = ["global", ...projects.map(entry => `projects/${entry.name}`)];
+    const projects = (await entries(path.join(this.root, "projects"))).filter((e) => /^[a-z0-9-]+$/.test(e.name));
     const files: string[] = [];
-    for (const scope of scopes) {
+    for (const scope of ["global", ...projects.map((e) => `projects/${e.name}`)]) {
       const dir = path.join(this.root, scope);
-      for (const entry of await entries(dir)) {
-        if (entry.name === "STANDING.md" || entry.name === "dream-cursor.json") {
-          if (!entry.isFile()) throw new Error(`Not a regular memory file: ${scope}/${entry.name}`);
-          files.push(`${scope}/${entry.name}`);
-        }
+      for (const e of await entries(dir)) {
+        if (e.name !== "STANDING.md" && e.name !== "dream-cursor.json") continue;
+        if (!e.isFile()) throw new Error(`Not a regular memory file: ${scope}/${e.name}`);
+        files.push(`${scope}/${e.name}`);
       }
-      for (const entry of await entries(path.join(dir, "topics"))) {
-        const file = `${scope}/topics/${entry.name}`;
+      for (const e of await entries(path.join(dir, "topics"))) {
+        const file = `${scope}/topics/${e.name}`;
         if (!SCOPES.test(file)) continue;
-        if (!entry.isFile()) throw new Error(`Not a regular memory file: ${file}`);
+        if (!e.isFile()) throw new Error(`Not a regular memory file: ${file}`);
         files.push(file);
       }
     }
@@ -160,39 +108,30 @@ export class MemoryHistory {
   }
 
   private async clean() {
-    const { stdout } = await this.run(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-    if (stdout.length) throw new Error("Memory history has uncommitted changes. Review them in the local memory repository before writing or undoing. Nothing was changed.");
+    if ((await this.run(["status", "--porcelain=v1", "-z", "--untracked-files=all"])).stdout.length) {
+      throw new Error("Memory history has uncommitted changes. Review them in the local memory repository before writing or undoing. Nothing was changed.");
+    }
   }
 
-  private async add(files: string[]) {
-    await this.run(["add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nulData(files) });
-  }
-
-  private async commit(files: string[], subject: string) {
-    await this.run(["commit", "--quiet", "--only", "-m", subject, "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nulData(files) });
-  }
+  private add(files: string[]) { return this.run(["add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nulData(files) }); }
+  private commit(files: string[], subject: string) { return this.run(["commit", "--quiet", "--only", "-m", subject, "--pathspec-from-file=-", "--pathspec-file-nul"], { input: nulData(files) }); }
 
   private parseJournal(raw: string): BatchJournal {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") throw new Error("Invalid Auto-Dream recovery journal.");
-    const j = parsed as Record<string, unknown>;
-    if (j.version !== 1 || typeof j.baselineHead !== "string" || !/^[0-9a-f]{40}$/i.test(j.baselineHead)
-        || typeof j.commitSubject !== "string" || !j.commitSubject.trim()
-        || !Array.isArray(j.files) || !j.files.length) {
+    const j = JSON.parse(raw) as Record<string, unknown>;
+    if (!j || typeof j !== "object" || j.version !== 1 || typeof j.baselineHead !== "string" || !/^[0-9a-f]{40}$/i.test(j.baselineHead)
+      || typeof j.commitSubject !== "string" || !j.commitSubject.trim() || !Array.isArray(j.files) || !j.files.length) {
       throw new Error("Invalid Auto-Dream recovery journal.");
     }
-    const files: BatchJournalFile[] = [];
     const seen = new Set<string>();
-    for (const item of j.files) {
-      if (!item || typeof item !== "object") throw new Error("Invalid Auto-Dream recovery journal entry.");
+    const files = j.files.map((item): BatchJournalFile => {
       const e = item as Record<string, unknown>;
-      if (typeof e.path !== "string" || !SCOPES.test(e.path) || seen.has(e.path)
-          || (e.before !== null && typeof e.before !== "string") || typeof e.after !== "string") {
+      if (!e || typeof e !== "object" || typeof e.path !== "string" || !SCOPES.test(e.path) || seen.has(e.path)
+        || (e.before !== null && typeof e.before !== "string") || typeof e.after !== "string") {
         throw new Error("Invalid Auto-Dream recovery journal entry.");
       }
       seen.add(e.path);
-      files.push({ path: e.path, before: e.before, after: e.after });
-    }
+      return { path: e.path, before: e.before, after: e.after };
+    });
     return { version: 1, baselineHead: j.baselineHead, commitSubject: j.commitSubject, files };
   }
 
@@ -201,44 +140,32 @@ export class MemoryHistory {
     if (raw === undefined) return "none";
     await this.requireHistory();
     const journal = this.parseJournal(raw);
-    const head = await this.currentHead();
-    if (head !== journal.baselineHead) {
-      const { stdout } = await this.run(["log", "--format=%s", `${journal.baselineHead}..HEAD`], { accept: [128] });
-      const subjects = stdout.toString("utf8").split(/\r?\n/).filter(Boolean);
-      if (!subjects.includes(journal.commitSubject)) {
-        throw new Error("Pending Auto-Dream recovery journal does not match current memory HEAD. Review the local memory repository manually.");
-      }
+    if (await this.currentHead() !== journal.baselineHead) {
+      const subjects = (await this.run(["log", "--format=%s", `${journal.baselineHead}..HEAD`], { accept: [128] })).stdout.toString("utf8").split(/\r?\n/).filter(Boolean);
+      if (!subjects.includes(journal.commitSubject)) throw new Error("Pending Auto-Dream recovery journal does not match current memory HEAD. Review the local memory repository manually.");
       await this.clean();
       await fs.rm(journalFile, { force: true });
       return "cleaned";
     }
-    for (const entry of journal.files) {
-      await this.checkSourcePath(entry.path);
-      const current = (await optionalFile(path.join(this.root, ...entry.path.split("/")))) ?? null;
-      if (current !== entry.before && current !== entry.after) {
-        throw new Error(`Refusing to recover ${entry.path}: unexpected manual edits detected. Review the local memory repository manually.`);
-      }
+    for (const e of journal.files) {
+      await this.checkSourcePath(e.path);
+      const cur = (await optionalFile(path.join(this.root, ...e.path.split("/")))) ?? null;
+      if (cur !== e.before && cur !== e.after) throw new Error(`Refusing to recover ${e.path}: unexpected manual edits detected. Review the local memory repository manually.`);
     }
-    for (const entry of journal.files) {
-      const abs = path.join(this.root, ...entry.path.split("/"));
-      if (entry.before === null) {
-        await fs.rm(abs, { force: true });
-      } else {
-        await fs.mkdir(path.dirname(abs), { recursive: true });
-        await atomicWrite(abs, entry.before);
-      }
+    for (const e of journal.files) {
+      const abs = path.join(this.root, ...e.path.split("/"));
+      if (e.before === null) await fs.rm(abs, { force: true });
+      else { await fs.mkdir(path.dirname(abs), { recursive: true }); await atomicWrite(abs, e.before); }
     }
-    const relSet = new Set(journal.files.map(entry => entry.path));
-    const staged = nulPaths((await this.run(["diff", "--cached", "--name-only", "-z"])).stdout).filter(file => relSet.has(file));
-    if (staged.length) {
-      await this.run(["reset", "-q", "HEAD", "--", ...staged]);
-    }
+    const relSet = new Set(journal.files.map((e) => e.path));
+    const staged = nulPaths((await this.run(["diff", "--cached", "--name-only", "-z"])).stdout).filter((f) => relSet.has(f));
+    if (staged.length) await this.run(["reset", "-q", "HEAD", "--", ...staged]);
     await this.clean();
     await fs.rm(journalFile, { force: true });
     return "recovered";
   }
 
-  async recoverPendingBatch(journalFile: string): Promise<BatchRecoveryStatus> {
+  recoverPendingBatch(journalFile: string): Promise<BatchRecoveryStatus> {
     return this.locked(() => this.recoverPendingBatchLocked(journalFile));
   }
 
@@ -250,68 +177,49 @@ export class MemoryHistory {
       await options.verify?.();
       await this.clean();
       const head = await this.currentHead();
-      if (head !== options.expectedHead) {
-        throw new Error("Memory history HEAD changed during Dream; discarding stale batch.");
-      }
-      const planned: { abs: string; rel: string; content: string }[] = [];
+      if (head !== options.expectedHead) throw new Error("Memory history HEAD changed during Dream; discarding stale batch.");
+
       const seen = new Set<string>();
+      const planned: { abs: string; rel: string; content: string; before: string | null }[] = [];
       for (const item of options.files) {
         const rel = path.relative(this.root, item.file).split(path.sep).join("/");
         if (!SCOPES.test(rel)) throw new Error(`Not a tracked memory source: ${rel}`);
         if (seen.has(rel)) throw new Error(`Duplicate target in batch commit: ${rel}`);
         seen.add(rel);
         await this.checkSourcePath(rel);
-        planned.push({ abs: item.file, rel, content: item.content });
+        planned.push({ abs: item.file, rel, content: item.content, before: (await optionalFile(item.file)) ?? null });
       }
-      const journalFiles: BatchJournalFile[] = [];
-      for (const item of planned) {
-        const before = (await optionalFile(item.abs)) ?? null;
-        journalFiles.push({ path: item.rel, before, after: item.content });
-      }
-      const journal: BatchJournal = {
-        version: 1,
-        baselineHead: head,
-        commitSubject: options.subject,
-        files: journalFiles,
-      };
+      const journal: BatchJournal = { version: 1, baselineHead: head, commitSubject: options.subject, files: planned.map(({ rel, before, content }) => ({ path: rel, before, after: content })) };
       await fs.mkdir(path.dirname(options.journalFile), { recursive: true });
       await atomicWrite(options.journalFile, `${JSON.stringify(journal, null, 2)}\n`);
-      const relPaths = planned.map(item => item.rel);
+      const relPaths = planned.map((p) => p.rel);
       try {
-        for (const item of planned) {
-          await fs.mkdir(path.dirname(item.abs), { recursive: true });
-          await atomicWrite(item.abs, item.content);
-        }
+        for (const p of planned) { await fs.mkdir(path.dirname(p.abs), { recursive: true }); await atomicWrite(p.abs, p.content); }
         await this.add(relPaths);
         await this.commit(relPaths, options.subject);
-      } catch (error) {
-        try { await this.recoverPendingBatchLocked(options.journalFile); }
-        catch { /* Leave journal on disk for startup recovery if rollback itself fails. */ }
-        throw new Error(`Auto-Dream batch commit failed and was rolled back: ${String(error)}`, { cause: error });
+      } catch (err) {
+        try { await this.recoverPendingBatchLocked(options.journalFile); } catch {}
+        throw new Error(`Auto-Dream batch commit failed and was rolled back: ${String(err)}`, { cause: err });
       }
       await fs.rm(options.journalFile, { force: true });
       return this.currentHead();
     });
   }
 
-  /** Always coordinate with init, including sessions started before history was enabled. */
   async mutate<T>(file: string, action: string, write: () => Promise<T>): Promise<T> {
     return this.locked(async () => {
       if (!await this.enabled()) return write();
-      const relative = path.relative(this.root, file).split(path.sep).join("/");
-      if (!SCOPES.test(relative)) throw new Error(`Not a tracked memory source: ${relative}`);
-      await this.checkSourcePath(relative);
+      const rel = path.relative(this.root, file).split(path.sep).join("/");
+      if (!SCOPES.test(rel)) throw new Error(`Not a tracked memory source: ${rel}`);
+      await this.checkSourcePath(rel);
       await this.clean();
       const result = await write();
       try {
-        const { stdout } = await this.run(["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--", relative]);
-        if (stdout.length) {
-          await this.add([relative]);
-          await this.commit([relative], `memory: ${action} ${relative}`);
+        if ((await this.run(["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--", rel])).stdout.length) {
+          await this.add([rel]);
+          await this.commit([rel], `memory: ${action} ${rel}`);
         }
-      } catch (error) {
-        throw new Error(`Memory was written but not recorded in history: ${String(error)}`, { cause: error });
-      }
+      } catch (err) { throw new Error(`Memory was written but not recorded in history: ${String(err)}`, { cause: err }); }
       return result;
     });
   }
@@ -319,8 +227,7 @@ export class MemoryHistory {
   async list(): Promise<string> {
     await this.requireGit();
     await this.requireHistory();
-    const { stdout } = await this.run(["log", "-10", "--format=%H%x09%aI%x09%s"]);
-    return stdout.toString("utf8").trimEnd();
+    return (await this.run(["log", "-10", "--format=%H%x09%aI%x09%s"])).stdout.toString("utf8").trimEnd();
   }
 
   async undo(requested: string): Promise<string> {
@@ -331,35 +238,26 @@ export class MemoryHistory {
       await this.clean();
       await this.run(["update-index", "-q", "--refresh"]);
       const target = (await this.run(["rev-parse", "--verify", `${requested}^{commit}`])).stdout.toString().trim();
-      const { code } = await this.run(["merge-base", "--is-ancestor", target, "HEAD"], { accept: [1] });
-      if (code) throw new Error("That commit is not in the current memory history.");
+      if ((await this.run(["merge-base", "--is-ancestor", target, "HEAD"], { accept: [1] })).code) throw new Error("That commit is not in the current memory history.");
       const subject = (await this.run(["show", "-s", "--format=%s", target])).stdout.toString().trim();
-      if (subject === "memory: initial baseline" || subject.startsWith("memory: undo ")) {
-        throw new Error("The baseline and previous undo commits cannot be undone.");
-      }
+      if (subject === "memory: initial baseline" || subject.startsWith("memory: undo ")) throw new Error("The baseline and previous undo commits cannot be undone.");
       const undoSubject = `memory: undo ${target}`;
-      const earlier = await this.run(["log", "-1", "--format=%s", "--fixed-strings", `--grep=${undoSubject}`]);
-      if (earlier.stdout.toString().trim() === undoSubject) throw new Error("That commit has already been undone.");
+      if ((await this.run(["log", "-1", "--format=%s", "--fixed-strings", `--grep=${undoSubject}`])).stdout.toString().trim() === undoSubject) {
+        throw new Error("That commit has already been undone.");
+      }
       const parent = `${target}^`;
       const changes = nulPaths((await this.run(["diff", "--name-only", "--no-renames", "-z", parent, target])).stdout);
-      if (changes.some(file => !SCOPES.test(file))) throw new Error("That commit changes files outside the memory allowlist.");
-      const files = changes.filter(file => !file.endsWith("/dream-cursor.json"));
+      if (changes.some((f) => !SCOPES.test(f))) throw new Error("That commit changes files outside the memory allowlist.");
+      const files = changes.filter((f) => !f.endsWith("/dream-cursor.json"));
       if (!files.length) throw new Error("There is nothing to undo; Dream cursors are intentionally not rewound.");
-      for (const file of files) await this.checkSourcePath(file);
+      for (const f of files) await this.checkSourcePath(f);
       const { stdout: patch } = await this.run(["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", target, parent, "--", ...files]);
-      try {
-        await this.run(["apply", "--check", "--index", "--whitespace=nowarn"], { input: patch });
-      } catch (error) {
-        throw new Error(`Undo conflicts with later changes; nothing was changed. ${String(error)}`, { cause: error });
-      }
+      try { await this.run(["apply", "--check", "--index", "--whitespace=nowarn"], { input: patch }); }
+      catch (err) { throw new Error(`Undo conflicts with later changes; nothing was changed. ${String(err)}`, { cause: err }); }
       await this.run(["apply", "--index", "--whitespace=nowarn"], { input: patch });
-      try {
-        await this.commit(files, undoSubject);
-      } catch (error) {
-        throw new Error(`Memory was written but not recorded in history: ${String(error)}`, { cause: error });
-      }
-      const scopes = new Set(files.map(file => SCOPES.exec(file)![1]));
-      for (const scope of scopes) await new TopicStore(path.join(this.root, scope)).index();
+      try { await this.commit(files, undoSubject); }
+      catch (err) { throw new Error(`Memory was written but not recorded in history: ${String(err)}`, { cause: err }); }
+      for (const scope of new Set(files.map((f) => SCOPES.exec(f)![1]))) await new TopicStore(path.join(this.root, scope)).index();
       return target;
     });
   }

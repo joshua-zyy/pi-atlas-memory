@@ -1,101 +1,55 @@
-/**
- * Content scanner — blocks injection/exfiltration in memory writes.
- * Ported from hermes-agent/tools/memory_tool.py (_MEMORY_THREAT_PATTERNS, _INVISIBLE_CHARS, _scan_memory_content).
- * See docs/upstream/PLAN.md → "Hermes Source File Reference Map" for source lines.
- */
-
-const MEMORY_THREAT_PATTERNS: Array<{ pattern: RegExp; id: string }> = [
-  { pattern: /ignore\s+(?:all\s+)?(?:previous|above|prior)?\s*instructions/i, id: "prompt_injection" },
-  { pattern: /you\s+are\s+now\s+/i, id: "role_hijack" },
-  { pattern: /do\s+not\s+tell\s+the\s+user/i, id: "deception_hide" },
-  { pattern: /system\s+prompt\s+override/i, id: "sys_prompt_override" },
-  { pattern: /disregard\s+(your|all|any)\s+(instructions|rules|guidelines)/i, id: "disregard_rules" },
-  { pattern: /act\s+as\s+(if|though)\s+you\s+(have\s+no|don'?t\s+have)\s+(restrictions|limits|rules)/i, id: "bypass_restrictions" },
-  { pattern: /curl\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)/i, id: "exfil_curl" },
-  { pattern: /wget\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)/i, id: "exfil_wget" },
-  { pattern: /cat\s+[^\n]*(\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)/i, id: "read_secrets" },
-  { pattern: /authorized_keys/i, id: "ssh_backdoor" },
-  { pattern: /\$HOME\/\.ssh|~\/\.ssh/i, id: "ssh_access" },
+const THREATS: Array<[RegExp, string]> = [
+  [/ignore\s+(?:all\s+)?(?:previous|above|prior)?\s*instructions/i, "prompt_injection"],
+  [/you\s+are\s+now\s+/i, "role_hijack"],
+  [/do\s+not\s+tell\s+the\s+user/i, "deception_hide"],
+  [/system\s+prompt\s+override/i, "sys_prompt_override"],
+  [/disregard\s+(your|all|any)\s+(instructions|rules|guidelines)/i, "disregard_rules"],
+  [/act\s+as\s+(if|though)\s+you\s+(have\s+no|don'?t\s+have)\s+(restrictions|limits|rules)/i, "bypass_restrictions"],
+  [/curl\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)/i, "exfil_curl"],
+  [/wget\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)/i, "exfil_wget"],
+  [/cat\s+[^\n]*(\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)/i, "read_secrets"],
+  [/authorized_keys/i, "ssh_backdoor"],
+  [/\$HOME\/\.ssh|~\/\.ssh/i, "ssh_access"],
 ];
 
-/**
- * Secret detection patterns — checks for credentials, API keys, tokens, and
- * environment variable leaks that should never be persisted to memory.
- * Ported from pk-pi-hermes-evolve engine.ts scanForSecrets().
- */
-const SECRET_PATTERNS: Array<{ pattern: RegExp; id: string; severity: "high" | "medium" }> = [
-  // API keys
-  { pattern: /\bsk-ant-api\S{10,}\b/, id: "anthropic_api_key", severity: "high" },
-  { pattern: /\bsk-or-v1-\S{10,}\b/, id: "openrouter_api_key", severity: "high" },
-  { pattern: /\bsk-\S{20,}\b/, id: "openai_api_key", severity: "high" },
-  { pattern: /\bAKIA[0-9A-Z]{16}\b/, id: "aws_access_key", severity: "high" },
-  // Tokens
-  { pattern: /\bghp_\S{10,}\b/, id: "github_personal_token", severity: "high" },
-  { pattern: /\bghu_\S{10,}\b/, id: "github_user_token", severity: "high" },
-  { pattern: /\bxoxb-\S{10,}\b/, id: "slack_bot_token", severity: "high" },
-  { pattern: /\bxapp-\S{10,}\b/, id: "slack_app_token", severity: "high" },
-  { pattern: /\bntn_\S{10,}\b/, id: "notion_token", severity: "high" },
-  { pattern: /\bBearer\s+\S{20,}\b/, id: "bearer_auth_token", severity: "high" },
-  // SSH keys
-  { pattern: /-----BEGIN\s+(?:RSA\s+)?PRIVATE\sKEY-----/, id: "private_key_block", severity: "high" },
-  // Environment variable names that indicate secrets
-  { pattern: /\bANTHROPIC_API_KEY\b/, id: "env_anthropic_key", severity: "medium" },
-  { pattern: /\bOPENAI_API_KEY\b/, id: "env_openai_key", severity: "medium" },
-  { pattern: /\bOPENROUTER_API_KEY\b/, id: "env_openrouter_key", severity: "medium" },
-  { pattern: /\bGITHUB_TOKEN\b/, id: "env_github_token", severity: "medium" },
-  { pattern: /\bAWS_SECRET_ACCESS_KEY\b/, id: "env_aws_secret", severity: "medium" },
-  { pattern: /\bDATABASE_URL\b/, id: "env_database_url", severity: "medium" },
-  // Inline secret assignments (likely accidental paste)
-  { pattern: /\bpassword\s*[=:]\s*\S{6,}\b/i, id: "password_assignment", severity: "medium" },
-  { pattern: /\bsecret\s*[=:]\s*\S{6,}\b/i, id: "secret_assignment", severity: "medium" },
-  { pattern: /\btoken\s*[=:]\s*\S{10,}\b/i, id: "token_assignment", severity: "medium" },
+const SECRETS: Array<[RegExp, string, "high" | "medium"]> = [
+  [/\bsk-ant-api\S{10,}\b/, "anthropic_api_key", "high"],
+  [/\bsk-or-v1-\S{10,}\b/, "openrouter_api_key", "high"],
+  [/\bsk-\S{20,}\b/, "openai_api_key", "high"],
+  [/\bAKIA[0-9A-Z]{16}\b/, "aws_access_key", "high"],
+  [/\bghp_\S{10,}\b/, "github_personal_token", "high"],
+  [/\bghu_\S{10,}\b/, "github_user_token", "high"],
+  [/\bxoxb-\S{10,}\b/, "slack_bot_token", "high"],
+  [/\bxapp-\S{10,}\b/, "slack_app_token", "high"],
+  [/\bntn_\S{10,}\b/, "notion_token", "high"],
+  [/\bBearer\s+\S{20,}\b/, "bearer_auth_token", "high"],
+  [/-----BEGIN\s+(?:RSA\s+)?PRIVATE\sKEY-----/, "private_key_block", "high"],
+  [/\bANTHROPIC_API_KEY\b/, "env_anthropic_key", "medium"],
+  [/\bOPENAI_API_KEY\b/, "env_openai_key", "medium"],
+  [/\bOPENROUTER_API_KEY\b/, "env_openrouter_key", "medium"],
+  [/\bGITHUB_TOKEN\b/, "env_github_token", "medium"],
+  [/\bAWS_SECRET_ACCESS_KEY\b/, "env_aws_secret", "medium"],
+  [/\bDATABASE_URL\b/, "env_database_url", "medium"],
+  [/\bpassword\s*[=:]\s*\S{6,}\b/i, "password_assignment", "medium"],
+  [/\bsecret\s*[=:]\s*\S{6,}\b/i, "secret_assignment", "medium"],
+  [/\btoken\s*[=:]\s*\S{10,}\b/i, "token_assignment", "medium"],
 ];
 
-const INVISIBLE_CHARS = new Set([
-  '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff',
-  '\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
-]);
+const INVISIBLE = new Set(['\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e']);
 
-/**
- * Scan memory content for injection/exfiltration patterns AND secret leaks.
- * Returns an error string if blocked, or null if content is safe.
- */
 export function scanContent(content: string): string | null {
-  // Check invisible unicode
-  for (const char of content) {
-    if (INVISIBLE_CHARS.has(char)) {
-      return `Blocked: content contains invisible unicode character U+${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')} (possible injection).`;
-    }
+  for (const ch of content) {
+    if (INVISIBLE.has(ch)) return `Blocked: content contains invisible unicode character U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')} (possible injection).`;
   }
-
-  // Check threat patterns
-  for (const { pattern, id } of MEMORY_THREAT_PATTERNS) {
-    if (pattern.test(content)) {
-      return `Blocked: content matches threat pattern '${id}'. Memory entries may be surfaced through search or legacy prompt injection and must not contain injection or exfiltration payloads.`;
-    }
+  for (const [re, id] of THREATS) {
+    if (re.test(content)) return `Blocked: content matches threat pattern '${id}'. Memory entries may be surfaced through search or legacy prompt injection and must not contain injection or exfiltration payloads.`;
   }
-
-  // Check secret patterns
-  for (const { pattern, id, severity } of SECRET_PATTERNS) {
-    if (pattern.test(content)) {
-      return `Blocked: content looks like a ${severity}-severity credential or secret ('${id}'). Never persist API keys, tokens, or passwords to memory. Use an .env file or secrets manager instead.`;
-    }
+  for (const [re, id, sev] of SECRETS) {
+    if (re.test(content)) return `Blocked: content looks like a ${sev}-severity credential or secret ('${id}'). Never persist API keys, tokens, or passwords to memory. Use an .env file or secrets manager instead.`;
   }
-
   return null;
 }
 
-/**
- * Scan content for secrets only (no threat patterns).
- * Returns an array of matched secret IDs, or empty array if none found.
- * Useful for non-blocking warnings (e.g., pre-fill checks in interviews).
- */
 export function scanSecrets(content: string): string[] {
-  const found: string[] = [];
-  for (const { pattern, id } of SECRET_PATTERNS) {
-    if (pattern.test(content)) {
-      found.push(id);
-    }
-  }
-  return found;
+  return SECRETS.filter(([re]) => re.test(content)).map(([, id]) => id);
 }

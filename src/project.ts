@@ -5,12 +5,9 @@ import { createHash } from "node:crypto";
 
 function readOptional(file: string): string | undefined {
   try { return fs.readFileSync(file, "utf8"); }
-  catch (error) {
-    if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-  }
+  catch (err) { if (!["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err; }
 }
 
-// The checked-out files are in the nearest worktree, even when memory is shared.
 export function checkoutRoot(cwd: string): string | undefined {
   for (let dir = cwd; ; dir = path.dirname(dir)) {
     const stat = fs.statSync(path.join(dir, ".git"), { throwIfNoEntry: false });
@@ -19,7 +16,6 @@ export function checkoutRoot(cwd: string): string | undefined {
   }
 }
 
-// Read the same commondir marker as git rev-parse --git-common-dir, without spawning git.
 export function repositoryRoot(cwd: string): string | undefined {
   const dir = checkoutRoot(cwd);
   if (!dir) return;
@@ -38,7 +34,7 @@ export function projectId(cwd: string): string | undefined {
   const dir = fs.realpathSync.native(cwd);
   if (dir === fs.realpathSync.native(os.homedir()) || dir === path.dirname(dir)) return;
   const root = fs.realpathSync.native(repositoryRoot(dir) ?? dir);
-  const identity = process.platform === "win32" ? root.toLowerCase() : root;
-  const name = path.basename(identity).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48);
-  return `${name || "project"}-${createHash("sha256").update(identity).digest("hex").slice(0, 8)}`;
+  const id = process.platform === "win32" ? root.toLowerCase() : root;
+  const name = path.basename(id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48);
+  return `${name || "project"}-${createHash("sha256").update(id).digest("hex").slice(0, 8)}`;
 }
