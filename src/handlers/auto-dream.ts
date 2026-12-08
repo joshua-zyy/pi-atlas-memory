@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { projectId } from "../project.js";
+import { projectId, repositoryRoot } from "../project.js";
+import { DEFAULT_AUTO_DREAM_CONFIG, saveAutoDreamConfig } from "../prompt-context.js";
 import { AtomicLockCoordinator } from "../store/atomic-lock-coordinator.js";
 import { collectDreamBatch, DREAM_LIMIT } from "../store/dream-collector.js";
 import { planDreamCursorUpdate } from "../store/dream-cursor.js";
@@ -13,6 +15,11 @@ import type { AutoDreamConfig } from "../types.js";
 const DEFAULT_TIMEOUT_MS = 60_000;
 const LEASE_STALE_MS = 120_000;
 const MAX_OPERATIONS = 5;
+const PROJECT_ID_RE = /^[a-z0-9-]+$/;
+
+const ONBOARD_ALL = "Enable for all Git projects (recommended)";
+const ONBOARD_PROJECT = "Enable for this project only";
+const ONBOARD_DISABLE = "Keep disabled (don't ask again)";
 
 const SYSTEM_PROMPT = [
   "You are a background memory consolidation reviewer for a single software project.",
@@ -33,13 +40,19 @@ export interface AutoDreamRuntimeState {
   retryAfter?: number;
 }
 
+export interface AutoDreamModelRef {
+  provider: string;
+  id: string;
+  contextWindow?: number;
+}
+
 export interface AutoDreamModelResult {
   stopReason: string;
   content: readonly { type: string; text?: string }[];
 }
 
 export interface AutoDreamModelRegistry {
-  find(provider: string, modelId: string): { provider: string; id: string; contextWindow?: number } | undefined;
+  find(provider: string, modelId: string): AutoDreamModelRef | undefined;
   streamSimple(
     model: unknown,
     context: { systemPrompt?: string; messages: { role: "user"; content: string; timestamp: number }[] },
@@ -62,6 +75,24 @@ export function autoDreamStatePath(dataRoot: string, project: string): string {
 
 export function autoDreamJournalPath(dataRoot: string, project: string): string {
   return path.join(autoDreamRuntimeDir(dataRoot), `pending-${project}.json`);
+}
+
+function resolveProjectEntry(entry: string): string | undefined {
+  if (PROJECT_ID_RE.test(entry)) return entry;
+  const expanded = /^~[\\/]/.test(entry) ? path.join(os.homedir(), entry.slice(2)) : entry;
+  try {
+    return projectId(path.resolve(expanded));
+  } catch {
+    return undefined;
+  }
+}
+
+export function isProjectEligible(config: AutoDreamConfig, project: string): boolean {
+  if (config.excludeProjects?.some(entry => resolveProjectEntry(entry) === project)) {
+    return false;
+  }
+  if (!config.projects) return true;
+  return config.projects.some(entry => resolveProjectEntry(entry) === project);
 }
 
 async function readRuntimeState(file: string): Promise<AutoDreamRuntimeState> {
@@ -205,16 +236,17 @@ export async function runProjectAutoDream(options: {
   history: MemoryHistory;
   config: AutoDreamConfig;
   modelRegistry: AutoDreamModelRegistry;
+  currentModel?: AutoDreamModelRef;
   signal?: AbortSignal;
   now?: number;
   timeoutMs?: number;
 }): Promise<AutoDreamOutcome> {
   const {
     dataRoot, sessionsDir, cwd, project, currentSessionId, history, config, modelRegistry,
-    signal, now = Date.now(), timeoutMs = DEFAULT_TIMEOUT_MS,
+    currentModel, signal, now = Date.now(), timeoutMs = DEFAULT_TIMEOUT_MS,
   } = options;
-  if (!config.enabled || !config.projects.includes(project)) {
-    return { status: "skipped", reason: "not-allowlisted" };
+  if (!config.enabled || !isProjectEligible(config, project)) {
+    return { status: "skipped", reason: "not-eligible" };
   }
   if (signal?.aborted) return { status: "skipped", reason: "aborted" };
 
@@ -240,8 +272,16 @@ export async function runProjectAutoDream(options: {
       return { status: "skipped", reason: "cooldown" };
     }
 
-    const expectedHead = await history.head();
-    if (!expectedHead) return { status: "skipped", reason: "no-history" };
+    let expectedHead = await history.head();
+    if (!expectedHead) {
+      try {
+        await history.init();
+        expectedHead = await history.head();
+      } catch (error) {
+        return { status: "skipped", reason: `history-init-failed: ${String(error)}` };
+      }
+      if (!expectedHead) return { status: "skipped", reason: "no-history" };
+    }
 
     try {
       await history.recoverPendingBatch(journalFile);
@@ -249,9 +289,15 @@ export async function runProjectAutoDream(options: {
       return backoff(state, `recovery-failed: ${String(error)}`);
     }
 
-    const model = modelRegistry.find(config.provider, config.modelId);
-    if (!model) {
-      return backoff(state, `model-not-found: ${config.provider}/${config.modelId}`);
+    let model: AutoDreamModelRef | undefined;
+    if (config.provider && config.modelId) {
+      model = modelRegistry.find(config.provider, config.modelId);
+      if (!model) {
+        return backoff(state, `model-not-found: ${config.provider}/${config.modelId}`);
+      }
+    } else {
+      model = currentModel;
+      if (!model) return { status: "skipped", reason: "no-current-model" };
     }
 
     const projectDir = path.join(dataRoot, "projects", project);
@@ -335,9 +381,11 @@ export function registerAutoDream(
   sessionsDir: string,
   history: MemoryHistory,
   config?: AutoDreamConfig,
+  options?: { onboardingDelayMs?: number; onboardingMinSessions?: number; now?: number },
 ): void {
-  if (!config?.enabled) return;
+  if (config && !config.enabled) return;
 
+  let activeConfig: AutoDreamConfig | undefined = config;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
 
@@ -350,40 +398,92 @@ export function registerAutoDream(
     controller = undefined;
   };
 
+  const executeRun = async (ctx: ExtensionContext, cwd: string, project: string, sessionId: string, signal: AbortSignal, cfg: AutoDreamConfig) => {
+    const outcome = await runProjectAutoDream({
+      dataRoot,
+      sessionsDir,
+      cwd,
+      project,
+      currentSessionId: sessionId,
+      history,
+      config: cfg,
+      modelRegistry: ctx.modelRegistry as unknown as AutoDreamModelRegistry,
+      currentModel: ctx.model as unknown as AutoDreamModelRef | undefined,
+      signal,
+      now: options?.now,
+    });
+    if (outcome.status === "committed" && outcome.operations > 0) {
+      ctx.ui.notify(`Auto-Dream updated ${outcome.operations} project topic(s) (${outcome.sha.slice(0, 7)}). Use /memory-undo ${outcome.sha.slice(0, 7)} to revert.`, "info");
+    } else if (outcome.status === "failed") {
+      const hint = !cfg.provider && outcome.reason.startsWith("model-error:")
+        ? " (Tip: set autoDream.provider and autoDream.modelId in config.json if the current model requires foreground hooks.)"
+        : "";
+      console.warn(`[pi-claude-memory] Auto-Dream skipped (${outcome.reason})${hint}`);
+    }
+  };
+
   pi.on("session_start", (event, ctx: ExtensionContext) => {
     cancel();
     if (event.reason !== "startup" || !ctx.hasUI) return;
+    if (activeConfig && !activeConfig.enabled) return;
     const project = projectId(ctx.cwd);
-    if (!project || !config.projects.includes(project)) return;
+    if (!project) return;
+    if (activeConfig && !isProjectEligible(activeConfig, project)) return;
 
     const runController = new AbortController();
     controller = runController;
     const sessionId = ctx.sessionManager.getSessionId();
     const cwd = ctx.cwd;
+    const delayMs = activeConfig ? activeConfig.startupDelayMs : (options?.onboardingDelayMs ?? DEFAULT_AUTO_DREAM_CONFIG.startupDelayMs);
 
     timer = setTimeout(() => {
       timer = undefined;
       if (runController.signal.aborted || !ctx.isIdle()) return;
-      void runProjectAutoDream({
-        dataRoot,
-        sessionsDir,
-        cwd,
-        project,
-        currentSessionId: sessionId,
-        history,
-        config,
-        modelRegistry: ctx.modelRegistry as unknown as AutoDreamModelRegistry,
-        signal: runController.signal,
-      }).then(outcome => {
-        if (outcome.status === "committed" && outcome.operations > 0) {
-          ctx.ui.notify(`Auto-Dream updated ${outcome.operations} project topic(s) (${outcome.sha.slice(0, 7)}). Use /memory-undo ${outcome.sha.slice(0, 7)} to revert.`, "info");
-        } else if (outcome.status === "failed") {
-          console.warn(`[pi-claude-memory] Auto-Dream skipped (${outcome.reason})`);
+
+      void (async () => {
+        if (!activeConfig) {
+          const minSessions = options?.onboardingMinSessions ?? DEFAULT_AUTO_DREAM_CONFIG.minSessions;
+          const projectDir = path.join(dataRoot, "projects", project);
+          const probe = await collectDreamBatch({
+            sessionsDir,
+            target: { scope: "project", cwd, project, dir: projectDir },
+            currentSessionId: sessionId,
+            instructions: USER_HEADER,
+            now: options?.now,
+            includeStanding: false,
+            asyncGit: true,
+            signal: runController.signal,
+            countTarget: minSessions,
+          });
+          if (runController.signal.aborted || !ctx.isIdle() || probe.eligibleSessions < minSessions) return;
+
+          const choice = await ctx.ui.select(
+            `Found ${probe.eligibleSessions} new session(s) in this repo. Enable background Auto-Dream? (Uses current model & local Git undo; customize anytime in config.json)`,
+            [ONBOARD_ALL, ONBOARD_PROJECT, ONBOARD_DISABLE],
+            { signal: runController.signal },
+          );
+          if (runController.signal.aborted || !choice) return;
+
+          if (choice === ONBOARD_DISABLE) {
+            await saveAutoDreamConfig(dataRoot, { enabled: false });
+            activeConfig = { enabled: false, ...DEFAULT_AUTO_DREAM_CONFIG };
+            return;
+          }
+
+          const repoPath = repositoryRoot(cwd) ?? cwd;
+          const persisted = choice === ONBOARD_PROJECT
+            ? { enabled: true, projects: [repoPath] }
+            : { enabled: true };
+          await saveAutoDreamConfig(dataRoot, persisted);
+          activeConfig = { ...DEFAULT_AUTO_DREAM_CONFIG, minSessions, ...persisted };
         }
-      }).catch(error => {
+
+        if (runController.signal.aborted || !ctx.isIdle() || !activeConfig?.enabled) return;
+        await executeRun(ctx, cwd, project, sessionId, runController.signal, activeConfig);
+      })().catch(error => {
         console.warn(`[pi-claude-memory] Auto-Dream error: ${String(error)}`);
       });
-    }, config.startupDelayMs);
+    }, delayMs);
     timer.unref?.();
   });
 

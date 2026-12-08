@@ -6,9 +6,10 @@ export type AutoDreamReasoning = "off" | "minimal" | "low" | "medium" | "high" |
 
 export interface AutoDreamConfig {
   enabled: boolean;
-  projects: string[];
-  provider: string;
-  modelId: string;
+  projects?: string[];
+  excludeProjects?: string[];
+  provider?: string;
+  modelId?: string;
   reasoning: AutoDreamReasoning;
   minSessions: number;
   cooldownHours: number;
