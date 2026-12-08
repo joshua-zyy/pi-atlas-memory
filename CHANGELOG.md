@@ -1,6 +1,6 @@
 # Changelog
 
-This file records changes to the Pi Claude Memory fork. For previous Hermes releases, see the [upstream changelog](docs/upstream/CHANGELOG.md) in the repository.
+This file records changes to the Pi Claude Memory fork (derived from `pi-hermes-memory`; earlier upstream history is preserved in git history).
 
 ## [Unreleased]
 

@@ -91,3 +91,20 @@ test("architecture guard: automated tests never reference real ~/.pi/agent user 
     assert.doesNotMatch(source, forbidden, `${path.relative(REPO_ROOT, file)} must use isolated temp dirs, never real ~/.pi/agent`);
   }
 });
+
+test("architecture guard: handlers and tools delegate memory-repo HEAD checks to MemoryHistory", async () => {
+  for (const dir of ["handlers", "tools"]) {
+    for (const file of await walkFiles(path.join(REPO_ROOT, "src", dir), ".ts")) {
+      const source = await fs.readFile(file, "utf8");
+      assert.doesNotMatch(source, /rev-parse/, `${path.relative(REPO_ROOT, file)} must use MemoryHistory.head() instead of ad-hoc git rev-parse`);
+    }
+  }
+});
+
+test("architecture guard: AGENTS.md stays minimal and pruned stale agent docs do not return", async () => {
+  const agents = await fs.readFile(path.join(REPO_ROOT, "AGENTS.md"), "utf8");
+  assert.ok(Buffer.byteLength(agents, "utf8") <= 500, "AGENTS.md exceeded 500-byte context budget; encode new rules as tests/lints instead");
+  for (const stale of [".claude/agents/semble-search.md", ".ralph", "docs/ROADMAP.md"]) {
+    await assert.rejects(() => fs.access(path.join(REPO_ROOT, stale)), `Stale agent doc returned: ${stale}`);
+  }
+});
