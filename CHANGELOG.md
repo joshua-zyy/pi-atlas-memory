@@ -2,6 +2,18 @@
 
 This file records changes to the Pi Claude Memory fork. For previous Hermes releases, see the [upstream changelog](docs/upstream/CHANGELOG.md) in the repository.
 
+## [Unreleased]
+
+### Added
+
+- Opt-in, project-level background Auto-Dream (`write` and `patch` only, never `delete`, global memory, or `STANDING.md`) with a one-time interactive startup onboarding selector when at least 5 eligible sessions accumulate.
+- Once enabled, Auto-Dream defaults to covering all Git repositories (with optional `projects` / `excludeProjects` filters), auto-initializes local Git history when absent, and follows the active session model via Pi's `streamSimple()` unless `provider` and `modelId` are both explicitly locked.
+- Single-commit batch transactions (`MemoryHistory.commitBatch()`), crash-recovery journals, project run leases, cooldown/backoff state under `runtime/auto-dream/` (Git-ignored), an independent 60-second deadline, and all-or-nothing JSON/anchor/content/patch validation (tolerating a single outer JSON markdown fence).
+
+### Fixed
+
+- Refreshed the Git index stat cache (`git update-index -q --refresh`) before `/memory-undo` applies a reverse patch so restored files with newer mtimes do not falsely fail under `GIT_OPTIONAL_LOCKS=0`.
+
 ## [1.2.0]
 
 ### Added

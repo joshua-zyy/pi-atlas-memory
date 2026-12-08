@@ -13,7 +13,7 @@ English | [简体中文](README.zh-CN.md)
 - **Load the index, not the whole notebook.** Pi sees short topic summaries and reads full notes only when needed.
 - **Keep memory in Markdown.** Each topic is a file; an exact-fragment patch leaves unrelated text alone.
 - **Keep projects separate.** Global preferences are shared; unrelated repositories never share project memory, even with the same name.
-- **Review first, write second.** `/memory-dream` proposes changes from past sessions. Apply only the rows you approve; it never runs in the background.
+- **Review first, or opt in to reversible project Auto-Dream.** `/memory-dream` proposes source-cited changes you approve manually; optional project-level Auto-Dream runs in the background only after opt-in, backed by single-commit local Git history and `/memory-undo`.
 
 | Aspect | Pi Claude Memory | [pi-hermes-memory v0.12.0](https://github.com/chandra447/pi-hermes-memory/blob/1588d9e3eee3a9210621ea3935b4e0d2dddfdd8b/README.md) |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ English | [简体中文](README.zh-CN.md)
 | Prompt injection | Short global and project indexes plus user-authored pins. | Policy-only by default; optional full memory injection; pins in both modes. |
 | Updates | Explicit topic operations, with patches that match one exact fragment. | Add, replace, or remove entries; replace and remove match a substring. |
 | Offline preparation | Model-free `--dry-run`; the proposal itself uses Pi's selected model. | Manual Markdown sync is local; `/memory-consolidate` uses a model. |
-| Background writes | No background writes to memory topics. | Background review, correction saves, and session flushes can write memory. |
+| Background writes | Off by default. Optional project-level Auto-Dream (`write`/`patch` only, never `STANDING.md` or global) commits atomically to local Git history for `/memory-undo`. | Background review, correction saves, and session flushes can write memory. |
 
 ## Quick Start
 
@@ -127,6 +127,37 @@ A verified global review, with session IDs anonymized:
 - Run `/memory-check` for a local, read-only check of backticked project references in the **current worktree**, not in another checkout that shares its memory. Use `./path` for repository-root-relative files. It checks plain `npm run <name>` against the root `package.json` in non-workspace repositories; ambiguous workspace paths and scripts, ignored or generated files, sparse paths, and submodules are skipped. The report only says what is not found in this checkout. It does not change notes or the prompt, and does not call a model.
 - Git must be on `PATH` to use history or to verify ignored paths in `/memory-check`. Without Git, normal Markdown memory works when history is off, and manual Dream still works without its Git evidence. If history is already enabled, restore Git before making more writes.
 
+### Project-level Auto-Dream (v1.3)
+
+- **Opt-in with zero-config onboarding:** Background Dream is off until you opt in. When `autoDream` is absent from `config.json` and an interactive startup sees at least `5` eligible project sessions, Pi shows a one-time selector (`Enable for all Git projects`, `Enable for this project only`, or `Keep disabled (don't ask again)`), saves your choice to `config.json`, and does not ask again.
+- **Defaults once enabled:** Covers all Git repositories that reach `minSessions` (default `5`), auto-initializes local Git history (`history.init()`) when `.git` is not present yet, and uses the active session model via Pi's `streamSimple()`.
+- **Strict scope and safety boundaries:**
+  - Project scope only, `write` and `patch` only (no automatic `delete`). Global memory remains manual via `/memory-dream --global`.
+  - Never reads, modifies, or sends `STANDING.md`. Only selected project transcript excerpts and recent Git commit summaries are sent to the chosen model.
+  - All-or-nothing single-commit batch: every operation must pass JSON parsing, verbatim evidence anchor checks, content scanning, limits, and exact `patch` matching before touching disk. Any failure discards the whole batch and enters retry backoff without advancing `dream-cursor.json`.
+  - Runs only on interactive startup when idle, with a 60-second hard timeout, project run lease, crash-recovery journal, and `/memory-undo <sha>` support.
+  - Models that rely on foreground `before_provider_headers` / `before_provider_request` hooks may fail in background `streamSimple()` calls; Auto-Dream backs off safely and logs a hint to lock a direct model via `provider` + `modelId`.
+- **Advanced configuration (`$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`):**
+
+```json
+{
+  "autoDream": {
+    "enabled": true,
+    "projects": ["D:/work/my-repo"],
+    "excludeProjects": ["D:/work/private-repo"],
+    "provider": "anthropic",
+    "modelId": "claude-haiku-4-5",
+    "reasoning": "off",
+    "minSessions": 5,
+    "cooldownHours": 12,
+    "retryBackoffMinutes": 60,
+    "startupDelayMs": 3000
+  }
+}
+```
+
+Omit `projects` to cover all Git projects (`"*"` is rejected). Omit both `provider` and `modelId` to follow the active session model, or set both together to lock a specific model without fallback.
+
 ## Tools & Commands Reference
 
 ### Model tools
@@ -164,6 +195,7 @@ pi-claude-memory/
 │   ├── topics/<slug>.md      # source of truth
 │   └── dream-cursor.json     # written by --mark
 ├── projects/<project-id>/    # same files, scoped to one project
+├── runtime/auto-dream/       # leases, cooldown/backoff state, recovery journals (Git-ignored)
 └── sessions.db               # rebuildable SQLite session index (default mode)
 ```
 

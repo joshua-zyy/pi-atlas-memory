@@ -13,7 +13,7 @@
 - **只加载目录，不塞满提示词。** Pi 先看到简短摘要，需要时再读主题正文。
 - **记忆就是 Markdown。** 每个主题一个文件；精确修改片段，不碰无关条款。
 - **各项目记忆互不串库。** 全局偏好共享；不同仓库即使同名，也不共享项目记忆。
-- **先审阅，再写入。** `/memory-dream` 从旧会话提出改动，只执行你确认的条目，不在后台运行。
+- **先审阅再写入，或按需开启可撤销的项目级 Auto-Dream。** `/memory-dream` 始终由你逐条确认；可选的项目级 Auto-Dream 仅在显式开启后于后台运行，依托单提交本地 Git 历史与 `/memory-undo` 随时回滚。
 
 | 对比项 | Pi Claude Memory | [pi-hermes-memory v0.12.0](https://github.com/chandra447/pi-hermes-memory/blob/1588d9e3eee3a9210621ea3935b4e0d2dddfdd8b/README.md) |
 | --- | --- | --- |
@@ -21,7 +21,7 @@
 | 提示词注入 | 全局、项目各一份短目录，加上用户置顶规则。 | 默认只注入策略，可切换为完整记忆注入；两种模式均支持置顶规则。 |
 | 更新机制 | 按主题显式操作；修改时只替换唯一精确匹配的片段。 | 按条目新增、替换、移除；替换和移除按子串匹配。 |
 | 离线整理 | `--dry-run` 不调模型；生成提案使用 Pi 当前选中的模型。 | 可手动同步本地 Markdown；`/memory-consolidate` 依赖模型。 |
-| 后台写入 | 不后台写入主题。 | 后台审查、纠正保存和会话收尾可以写入记忆。 |
+| 后台写入 | 默认关闭。可选开启项目级 Auto-Dream（仅 `write`/`patch`，不碰全局与 `STANDING.md`），以单提交本地 Git 事务落盘，支持 `/memory-undo`。 | 后台审查、纠正保存和会话收尾可以写入记忆。 |
 
 ## 快速上手
 
@@ -127,6 +127,37 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 - `/memory-check` 只读巡检**当前 worktree** 的项目主题，不去检查共享这份记忆的其他检出。文件路径可以用 `./path` 明确从仓库根开始；普通 `npm run <name>` 只核对非 workspace 仓库的根 `package.json`。跳过作用域不清的子包路径或脚本、被忽略的文件、生成物、稀疏检出省略的文件和子模块。报告只说「当前检出未找到」，不改主题或提示词，也不调模型。
 - 本地历史需要 `PATH` 上有 Git；巡检也需要 Git 来识别缺失路径是否被忽略。没装 Git 时，未开启历史的 Markdown 记忆照常使用，手动 Dream 只跳过 Git 参照。如果已开启历史，恢复 Git 后再写入。
 
+### 项目级 Auto-Dream（v1.3）
+
+- **零配置一次性引导：** 后台整理默认关闭。当 `config.json` 中尚未配置 `autoDream`，且交互式启动检测到当前仓库累计至少 `5` 个符合条件的新会话时，Pi 会弹出一次性选择器（覆盖全部 Git 项目 / 仅当前项目 / 保持关闭不再提示），写入 `config.json` 后不再重复打扰。
+- **开启后的默认行为：** 默认覆盖所有达到 `minSessions`（默认 `5`）的 Git 仓库；若尚未开启本地 Git 历史则自动执行 `history.init()`；默认直接跟随当前会话模型，通过 Pi 内置 `streamSimple()` 调用。
+- **严格的作用域与安全边界：**
+  - 仅限项目级 `write` 与 `patch`（不自动删除）；全局记忆保持手动 `/memory-dream --global` 本地审阅与脱敏。
+  - 绝不修改、也绝不发送 `STANDING.md`；仅将筛选后的项目会话片段和近期 Git 提交摘要发送给所选模型。
+  - 全有或全无的单提交事务：全部操作必须通过 JSON 解析、原文证据锚点核对、内容安全扫描、长度/数量限制和精确 `patch` 匹配后才会落盘；任意一项失败即整批放弃并进入失败退避，不推进 `dream-cursor.json`。
+  - 仅在交互式启动且空闲时触发，带 60 秒独立硬超时、项目级租约、崩溃恢复日志，以及 `/memory-undo <sha>` 一键撤销。
+  - 如果当前模型依赖前台 `before_provider_headers` / `before_provider_request` 钩子，后台直连 `streamSimple()` 可能会失败；此时会安全退避不写入，并提示在 `config.json` 中显式配置 `provider` + `modelId`。
+- **高级配置（`$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`）：**
+
+```json
+{
+  "autoDream": {
+    "enabled": true,
+    "projects": ["D:/work/my-repo"],
+    "excludeProjects": ["D:/work/private-repo"],
+    "provider": "anthropic",
+    "modelId": "claude-haiku-4-5",
+    "reasoning": "off",
+    "minSessions": 5,
+    "cooldownHours": 12,
+    "retryBackoffMinutes": 60,
+    "startupDelayMs": 3000
+  }
+}
+```
+
+省略 `projects` 即覆盖所有 Git 项目（拒绝 `"*"`）。`provider` 与 `modelId` 同时省略表示跟随当前会话模型；同时填写则严格锁定指定模型，失败时不回退。
+
 ## 工具与命令速查
 
 ### 模型工具
@@ -164,6 +195,7 @@ pi-claude-memory/
 │   ├── topics/<slug>.md      # 主题真源
 │   └── dream-cursor.json     # --mark 才写入
 ├── projects/<project-id>/    # 同样的文件，仅归本项目
+├── runtime/auto-dream/       # 租约、冷却/退避状态与崩溃恢复日志（已从 Git 排除）
 └── sessions.db               # 可重建的 SQLite 会话索引（默认模式）
 ```
 
