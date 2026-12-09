@@ -18,7 +18,9 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --import tsx --test --test-timeout=30000 \"tests/**/*.test.ts\""
+    "test": "node --import tsx --test --test-timeout=30000 \"tests/**/*.test.ts\"",
+    "bench": "node --import tsx benchmarks/run-benchmark.ts",
+    "bench:llm": "node --import tsx benchmarks/run-llm-benchmark.ts"
   },
   "keywords": [
     "pi-package",
