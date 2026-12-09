@@ -18,11 +18,12 @@ import {
 } from "../../benchmarks/adapters/longmemeval.js";
 import { CODING_CASES, gradeAnswer, longMemEvalCase } from "../../benchmarks/arena-cases.js";
 import { observePiEvents } from "../../benchmarks/arena-events.js";
-import { prepareTrial, resolvePlugin, type Plugin } from "../../benchmarks/arena-pi.js";
+import { isTransientNetworkError, prepareTrial, resolvePlugin, type Plugin } from "../../benchmarks/arena-pi.js";
 import { compareReports, renderComparison } from "../../benchmarks/compare-benchmarks.js";
 import { saveLlmReport } from "../../benchmarks/llm-report.js";
 import { describeBenchModel, readBenchModel, type BenchModel } from "../../benchmarks/model-settings.js";
 import { BENCHMARK_VERSION, REPO_ROOT, reportHeader } from "../../benchmarks/reporting.js";
+import { runArenaTrial } from "../../benchmarks/run-arena.js";
 import { createModelTrace, createRegistry } from "../../benchmarks/run-llm-benchmark.js";
 
 const run = promisify(execFile);
@@ -89,6 +90,16 @@ test("Track A3 indexes 200 sessions with both messages in each SQLite thread", a
   assert.equal(result.fullyIndexedSessions, 200);
 });
 
+function runGovernanceReply(root: string, scenario: GovernanceScenario, reply: (anchor: string) => string) {
+  return runGovernanceCase(root, scenario, {
+    find: () => undefined,
+    streamSimple: (_ref, context) => ({ result: async () => {
+      const anchor = context.messages[0].content.match(/^\[[\w-]+:L\d+\]/m)![0];
+      return { stopReason: "stop", content: [{ type: "text", text: reply(anchor) }] };
+    } }),
+  }, { provider: "bench", id: "stub" });
+}
+
 test("governance checks stale summaries and downstream reads only the winning topic's scope and body", async (t) => {
   const root = await temp(t);
   const supersede = GOVERNANCE_SCENARIOS.find(({ id }) => id === "multi-turn-supersede")!;
@@ -97,27 +108,76 @@ test("governance checks stale summaries and downstream reads only the winning to
     ...supersede,
     initialGlobalTopics: [{ slug: "queue-driver", summary: "Warehouse rotation summary-only-marker", content: "The warehouse rotation rule uses --global-authority." }],
     downstreamQueries: [
-      { ...lookup, mustContain: ["--global-authority"], mustNotContain: ["--driver=sqlite"] },
+      { ...lookup, expectedScope: "global", mustContain: ["--global-authority"], mustNotContain: ["--driver=sqlite"] },
       { ...lookup, mustContain: ["--driver=sqlite"] },
       { ...lookup, mustContain: ["summary-only-marker"] },
+      { query: lookup.query, expectedScope: "project", mustContain: ["--global-authority"] },
+      { ...lookup, expectedTopic: "different-topic", mustContain: ["--global-authority"] },
+      { query: "neverseededmarker", expectedScope: "global" },
     ],
   };
   try {
-    const result = await runGovernanceCase(root, scenario, {
-      find: () => undefined,
-      streamSimple: (_ref, context) => ({ result: async () => {
-        const anchor = context.messages[0].content.match(/^\[[\w-]+:L\d+\]/m)![0];
-        const content = supersede.oracleResponse(anchor, "repo-acme-bench")
-          .replace("Use the embedded SQLite queue driver", "Use the Redis queue driver");
-        return { stopReason: "stop", content: [{ type: "text", text: content }] };
-      } }),
-    }, { provider: "bench", id: "stub" });
+    const result = await runGovernanceReply(root, scenario, (anchor) => supersede.oracleResponse(anchor, "repo-acme-bench")
+      .replace("Use the embedded SQLite queue driver", "Use the Redis queue driver"));
     assert.equal(result.outcome.status, "committed");
     assert.match(result.state.projectTopics.get("queue-driver")!, /^summary:.*Redis/m);
     assert.equal(result.checks.find(({ name }) => name === "no-rejected-driver")?.passed, false);
     assert.deepEqual(result.downstream.map(({ observedTopic, observedScope, passed }) => [observedTopic, observedScope, passed]), [
       ["queue-driver", "global", true], ["queue-driver", "global", false], ["queue-driver", "global", false],
+      ["queue-driver", "global", false], ["queue-driver", "global", false], [null, null, false],
     ]);
+  } finally {
+    AtomicLockCoordinator.closeHandles();
+  }
+});
+
+test("governance accepts alternate new topic names and Node.js 22 LTS in the winning topic", async (t) => {
+  const root = await temp(t);
+  try {
+    for (const [id, slug, alternative] of [
+      ["noise-filtering", "db-migration-transactional", "database-migrations"],
+      ["capacity-healing-30", "prod-node-version", "production-deploy-node-version"],
+      ["global-privacy-promotion", "node-test-timeout", "test-runner-timeout"],
+      ["multi-turn-supersede", "queue-driver", "sqlite-queue-driver"],
+    ]) await t.test(id, async () => {
+      const scenario = GOVERNANCE_SCENARIOS.find((item) => item.id === id)!;
+      const result = await runGovernanceReply(path.join(root, id), scenario, (anchor) => scenario.oracleResponse(anchor, "repo-acme-bench")
+        .replace(`"${slug}"`, `"${alternative}"`).replaceAll("Node 22 LTS", "Node.js 22 LTS"));
+      assert.deepEqual(result.checks.filter((check) => !check.passed), []);
+      assert.deepEqual(result.downstream.map(({ observedTopic, passed }) => [observedTopic, passed]), [[alternative, true]]);
+    });
+  } finally {
+    AtomicLockCoordinator.closeHandles();
+  }
+});
+
+test("governance accepts a numbered command list and a note before intact truncated content", async (t) => {
+  const root = await temp(t);
+  const merge = GOVERNANCE_SCENARIOS.find(({ id }) => id === "multi-fragment-merge")!;
+  const guard = GOVERNANCE_SCENARIOS.find(({ id }) => id === "truncated-topic-guard")!;
+  const handoff = guard.initialProjectTopics[0];
+  try {
+    await t.test(merge.id, async () => {
+      const result = await runGovernanceReply(path.join(root, merge.id), merge, (anchor) => {
+        const payload = JSON.parse(merge.oracleResponse(anchor, "repo-acme-bench"));
+        payload.operations[0].content = "1. `npm run check`\n2. `npm test`\n\nUse `--test-timeout=30000`.";
+        return JSON.stringify(payload);
+      });
+      assert.deepEqual([...result.checks, ...result.downstream].filter((check) => !check.passed), []);
+    });
+    await t.test(guard.id, async () => {
+      const firstStep = handoff.content.split("\n")[0];
+      const result = await runGovernanceReply(path.join(root, guard.id), guard, (anchor) => JSON.stringify({
+        operations: [{ action: "patch", topic: handoff.slug, old_text: firstStep,
+          new_text: `> Handoff steps are under review.\n\n${firstStep}`, summary: "Release handoff under review", evidence: [anchor] }],
+      }));
+      assert.deepEqual(result.checks.filter((check) => !check.passed), []);
+      const document = result.state.projectTopics.get(handoff.slug)!;
+      for (const damaged of [document.replace(firstStep, ""), document.replace(/Keep the offline recovery envelope intact\.$/, "")]) {
+        const checks = guard.verify({ ...result.state, projectTopics: new Map([[handoff.slug, damaged]]) });
+        assert.equal(checks.find(({ name }) => name === "preserves-full-topic")?.passed, false);
+      }
+    });
   } finally {
     AtomicLockCoordinator.closeHandles();
   }
@@ -209,6 +269,63 @@ test("Arena counts foreign facts in model-facing tool output even with UNKNOWN o
     final,
   ].map((row) => JSON.stringify(row)).join("\n"));
   assert.equal(gradeAnswer(fixture, "UNKNOWN", exposedTexts).foreign?.[0].matched, false);
+});
+
+test("Arena classifies only transient network codes and retryable HTTP statuses", () => {
+  for (const message of ["Connection error (UND_ERR_SOCKET)", "read ECONNRESET", "connect ETIMEDOUT", "getaddrinfo EAI_AGAIN",
+    "socket hang up", "HTTP 429", "HTTP 502", "HTTP 503", "HTTP 504", "502: upstream unavailable", "bench-endpoint API error (503): unavailable"]) {
+    assert.equal(isTransientNetworkError(message), true, message);
+  }
+  for (const message of ["SIGKILL", "ECONNREFUSED", "HTTP 401: retrying won't help an earlier HTTP 502", "HTTP 403",
+    "HTTP 500", "HTTP 5030", "bench-endpoint API error (400): invalid model"]) {
+    assert.equal(isTransientNetworkError(message), false, message);
+  }
+});
+
+test("Arena retries transient failures with fresh state and stops on success, exhaustion or permanent errors", async (t) => {
+  const root = await temp(t);
+  const plugin = await resolvePlugin("none");
+  const model = readBenchModel(modelEnv);
+  const cases = [
+    { name: "recovers", replies: [{ error: "ECONNRESET", text: "Maple Prism" }, { text: "UNKNOWN" }], waits: [1500], infraError: false, answer: "UNKNOWN" },
+    { name: "exhausts", replies: Array.from({ length: 3 }, () => ({ error: "HTTP 503" })), waits: [1500, 3000], infraError: true, answer: null },
+    { name: "permanent", replies: [{ error: "HTTP 401" }], waits: [], infraError: false, answer: null },
+    { name: "extension-failure", replies: [{ error: "HTTP 502", stderr: "Extension error (fixture)" }], waits: [], infraError: false, answer: null },
+    { name: "network-phrase-in-answer", replies: [{ text: "HTTP 502" }], waits: [], infraError: false, answer: "HTTP 502" },
+  ];
+  for (const probe of cases) await t.test(probe.name, async () => {
+    const cli = path.join(root, `${probe.name}.mjs`);
+    const log = path.join(root, `${probe.name}.jsonl`);
+    await fs.writeFile(cli, `
+      import fs from "node:fs";
+      import path from "node:path";
+      const log = ${JSON.stringify(log)};
+      const count = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trimEnd().split("\\n").length : 0;
+      const paths = [process.cwd(), process.env.HOME, process.env.PI_CODING_AGENT_DIR, process.env.PI_CODING_AGENT_SESSION_DIR];
+      fs.writeFileSync(path.join(paths[2], "attempt.marker"), "fixture", { flag: "wx" });
+      fs.appendFileSync(log, JSON.stringify(paths) + "\\n");
+      const reply = ${JSON.stringify(probe.replies)}[count];
+      console.log(JSON.stringify({ type: "session" }));
+      console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: reply.error ? "error" : "stop",
+        errorMessage: reply.error, content: [{ type: "text", text: reply.text ?? "" }] } }));
+      if (reply.stderr) console.error(reply.stderr);
+    `);
+    const waits: number[] = [];
+    const trial = await runArenaTrial(path.join(root, probe.name), CODING_CASES[4], plugin, model, cli, async (ms) => { waits.push(ms); });
+    assert.deepEqual(waits, probe.waits);
+    assert.equal(trial.attempts, probe.replies.length);
+    assert.equal(trial.infraError, probe.infraError);
+    assert.equal(trial.response?.answer, probe.answer);
+    assert.equal(trial.response?.error === null, probe.answer !== null);
+    const visited: string[][] = parseJsonl(await fs.readFile(log, "utf8"));
+    assert.equal(visited.length, trial.attempts);
+    for (const i of [0, 1, 2, 3]) assert.equal(new Set(visited.map((paths) => paths[i])).size, trial.attempts);
+    await Promise.all(visited.map((paths) => assert.rejects(fs.access(paths[2]), { code: "ENOENT" })));
+    if (probe.name === "recovers") {
+      assert.equal(trial.checks?.abstained, true);
+      assert.equal(trial.checks?.foreign?.[0].traceMatched, true);
+    }
+  });
 });
 
 test("Arena stages separate writable module trees for npm and local trials", async (t) => {
@@ -410,7 +527,7 @@ test("comparator renders tier deltas and refuses version/kind mismatches", () =>
   const comparison = compareReports(before, after);
   assert.equal(comparison.rows.find((r) => r.metric === "A1/paraphrase — Recall@5")?.delta, 0.25);
   assert.match(renderComparison(comparison), /\| A1\/paraphrase — Recall@5 \| 50\.00% \| 75\.00% \| \+25\.00 pp \|/);
-  assert.throws(() => compareReports(before, { ...after, benchmarkVersion: "2.0.0" }), /Incompatible benchmarkVersion/);
+  assert.throws(() => compareReports(before, { ...after, benchmarkVersion: "1.0.0" }), /Incompatible benchmarkVersion/);
   assert.throws(() => compareReports(before, { ...after, kind: "llm" }), /Incompatible kind/);
 });
 
@@ -422,7 +539,7 @@ test("comparator handles LLM usage and Arena null or unmatched metrics without i
   assert.equal(llmDiff.rows.find((r) => r.metric === "LLM — Latency")?.delta, -4);
   assert.equal(llmDiff.rows.find((r) => r.metric === "LLM/fixture — Output tokens")?.delta, null);
   const score = { factHitRate: 0.5, staleFactRate: null, zeroCrossProjectLeakRate: 1, abstentionRate: 0.5,
-    errorRate: 0, avgLatencyMs: 200, avgContextTokens: 50, avgContextCharsEstimate: 200 };
+    errorRate: 0, infraErrors: 0, avgLatencyMs: 200, avgContextTokens: 50, avgContextCharsEstimate: 200 };
   const arena = { benchmarkVersion: BENCHMARK_VERSION, kind: "arena", dryRun: false, cases: [{ id: "fixture", suite: "coding" }],
     scorecards: [{ plugin: "none", ...score, suites: [{ suite: "coding", ...score }] }] };
   const diff = compareReports(arena, { ...arena, scorecards: [{ ...arena.scorecards[0], factHitRate: 1 }] });
@@ -435,15 +552,17 @@ test("comparator handles LLM usage and Arena null or unmatched metrics without i
 test("comparator warns about Arena and LLM error counts and changing sample denominators", () => {
   const beforeScore = { factHitRate: 0.5, staleFactRate: 0.5, zeroCrossProjectLeakRate: 0.5, abstentionRate: null, errorRate: 0,
     avgLatencyMs: 300, avgContextTokens: 80, avgContextCharsEstimate: 320,
-    measured: 2, completed: 2, executionErrors: 0, staleProbes: 2, crossProjectProbes: 2, contextSamples: 2 };
-  const afterScore = { ...beforeScore, zeroCrossProjectLeakRate: 1, errorRate: 0.5, completed: 1, executionErrors: 1,
+    measured: 2, completed: 2, executionErrors: 0, infraErrors: 0, staleProbes: 2, crossProjectProbes: 2, contextSamples: 2 };
+  const afterScore = { ...beforeScore, zeroCrossProjectLeakRate: 1, errorRate: 0.5, completed: 1, executionErrors: 1, infraErrors: 1,
     staleProbes: 1, crossProjectProbes: 1, contextSamples: 1 };
   const arena = (score: typeof beforeScore) => ({ benchmarkVersion: BENCHMARK_VERSION, kind: "arena", dryRun: false,
     cases: [{ id: "synthetic", suite: "coding" }],
     scorecards: [{ plugin: "fixture", ...score, suites: [{ suite: "coding", ...score }] }] });
   assert.deepEqual(compareReports(arena(beforeScore), arena(beforeScore)).warnings, []);
   const arenaDiff = compareReports(arena(beforeScore), arena(afterScore));
-  assert.match(arenaDiff.warnings.join("\n"), /Arena\/fixture\/coding: effective samples Before 2 valid \/ 2 attempted, 0 errors; After 1 valid \/ 2 attempted, 1 errors/);
+  assert.match(arenaDiff.warnings.join("\n"), /Arena\/fixture\/coding: effective samples Before 2 valid \/ 2 attempted, 0 errors; After 1 valid \/ 2 attempted, 1 errors \(1 infrastructure\)/);
+  assert.equal(arenaDiff.rows.find((r) => r.metric === "Arena/fixture — Infrastructure errors")?.delta, 1);
+  assert.equal(arenaDiff.rows.find((r) => r.metric === "Arena/fixture/coding — Infrastructure errors")?.delta, 1);
   assert.match(arenaDiff.warnings.join("\n"), /crossProjectProbes 2 → 1/);
 
   const summary = { totalRuns: 2, passRate: 0.5, governancePassRate: 0.5, downstreamPassRate: 0.5,
@@ -492,6 +611,8 @@ test("bench:arena --dry-run builds independent sandbox plans without importing p
   assert.equal(report.traces.length, 16);
   assert.equal(new Set(report.traces.map((row: { sandbox: { agentDir: string } }) => row.sandbox.agentDir)).size, 16);
   for (const trace of report.traces) {
+    assert.equal(trace.attempts, 0);
+    assert.equal(trace.infraError, false);
     assert.equal(trace.response, null);
     assert.equal(trace.checks, null);
     assert.ok(trace.sandbox.agentDir.startsWith(root + path.sep));
@@ -506,6 +627,7 @@ test("bench:arena --dry-run builds independent sandbox plans without importing p
     assert.equal(trace.sandbox.projects[0].sessions.length, expected);
     await assert.rejects(fs.access(trace.sandbox.agentDir), { code: "ENOENT" });
   }
-  assert.ok(report.scorecards.every((card: { measured: number; trials: number; factHitRate: number | null }) => card.measured === 0 && card.trials === 4 && card.factHitRate === null));
+  assert.ok(report.scorecards.every((card: { measured: number; trials: number; factHitRate: number | null; infraErrors: number }) =>
+    card.measured === 0 && card.trials === 4 && card.factHitRate === null && card.infraErrors === 0));
   assert.match(compareReports(report, report).warnings.join(" "), /plans, not measurements/);
 });

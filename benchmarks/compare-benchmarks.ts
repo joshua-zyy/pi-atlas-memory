@@ -18,8 +18,8 @@ const LLM = [
 ] as const;
 const ARENA = [
   ["factHitRate", "Fact hits", "rate"], ["staleFactRate", "Stale fact mentions", "rate"], ["zeroCrossProjectLeakRate", "Zero cross-project leak", "rate"],
-  ["abstentionRate", "Correct abstention", "rate"], ["errorRate", "Execution errors", "rate"], ["avgLatencyMs", "Latency", "ms"],
-  ["avgContextTokens", "Context tokens", "count"], ["avgContextCharsEstimate", "Est. context chars", "count"],
+  ["abstentionRate", "Correct abstention", "rate"], ["errorRate", "Execution errors", "rate"], ["infraErrors", "Infrastructure errors", "count"],
+  ["avgLatencyMs", "Latency", "ms"], ["avgContextTokens", "Context tokens", "count"], ["avgContextCharsEstimate", "Est. context chars", "count"],
 ] as const;
 
 function record(value: unknown, label: string): RecordData {
@@ -67,7 +67,7 @@ function metrics(report: RecordData): Map<string, MetricValue> {
 
 function sampleCounts(report: RecordData) {
   const groups = new Map<string, {
-    attempted: number | undefined; effective: number | undefined; errors: number | undefined;
+    attempted: number | undefined; effective: number | undefined; errors: number | undefined; infraErrors: number | undefined;
     denominators: Record<string, number | undefined>;
   }>();
   const arena = report.kind === "arena";
@@ -83,7 +83,8 @@ function sampleCounts(report: RecordData) {
     const names = arena
       ? ["factChecks", "staleProbes", "crossProjectProbes", "abstentionProbes", "contextSamples"]
       : ["downstreamChecks", "inputTokenSamples", "outputTokenSamples"];
-    groups.set(label, { attempted, effective, errors, denominators: Object.fromEntries(names.map((name) => [name, count(row[name])])) });
+    groups.set(label, { attempted, effective, errors, infraErrors: arena ? count(row.infraErrors) : undefined,
+      denominators: Object.fromEntries(names.map((name) => [name, count(row[name])])) });
   };
   if (arena) {
     for (const plugin of rows(report.scorecards, "scorecards")) {
@@ -101,7 +102,7 @@ function sampleWarnings(before: RecordData, after: RecordData): string[] {
   const left = sampleCounts(before), right = sampleCounts(after);
   const warnings: string[] = [];
   const describe = (sample: NonNullable<ReturnType<typeof left.get>>) =>
-    `${sample.effective ?? "?"} valid / ${sample.attempted ?? "?"} attempted, ${sample.errors ?? "?"} errors`;
+    `${sample.effective ?? "?"} valid / ${sample.attempted ?? "?"} attempted, ${sample.errors ?? "?"} errors${sample.infraErrors ? ` (${sample.infraErrors} infrastructure)` : ""}`;
   for (const [label, a] of left) {
     const b = right.get(label);
     if (!b) continue;

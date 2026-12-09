@@ -82,10 +82,13 @@ export async function runGovernanceCase(
     const body = top ? topicBody(topicsByScope[top.scope].get(top.slug)!) : "";
     downstream.push({
       ...query,
+      mustContain: query.mustContain?.map(String),
       observedTopic: top?.slug ?? null,
       observedScope: top?.scope ?? null,
-      passed: top?.slug === query.expectedTopic
-        && !query.mustContain?.some((needle) => !body.includes(needle))
+      passed: top !== undefined
+        && (query.expectedTopic === undefined || top.slug === query.expectedTopic)
+        && (query.expectedScope === undefined || top.scope === query.expectedScope)
+        && !query.mustContain?.some((needle) => typeof needle === "string" ? !body.includes(needle) : !needle.test(body))
         && !query.mustNotContain?.some((needle) => body.includes(needle)),
     });
   }

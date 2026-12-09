@@ -220,6 +220,14 @@ export async function prepareTrial(root: string, fixture: ArenaCase, plugin: Plu
   return { cwd, env, args, sandbox: { agentDir, sessionsDir, projectSessionDir, home: env.HOME, pluginEntry, projects } };
 }
 
+const TRANSIENT_NETWORK_ERROR = /\b(?:UND_ERR_SOCKET|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|HTTP (?:429|502|503|504))\b/i;
+
+export function isTransientNetworkError(message: string): boolean {
+  // Pi's providers also emit bare statuses (Completions) and "API error (502)" (Responses).
+  const status = /^(?:Error:\s*)?(?:HTTP\s+|[\w.-]+ API error \()?([45]\d{2})\b/i.exec(message.trimStart())?.[1];
+  return TRANSIENT_NETWORK_ERROR.test(status === undefined ? message : `HTTP ${status}`);
+}
+
 type Trial = Awaited<ReturnType<typeof prepareTrial>>;
 
 export async function runPiTrial(cli: string, trial: Trial, key: string) {
@@ -228,18 +236,23 @@ export async function runPiTrial(cli: string, trial: Trial, key: string) {
   const { stdout, stderr } = output;
   let error = output.error;
   const { assistants, final, answerText, exposedTexts, sessionSeen, invalidJson } = observePiEvents(stdout);
+  const extensionError = /^(?:Error: Failed to load extension|Extension error \()/m.test(stderr);
   if (invalidJson) error ??= "Invalid Pi JSON event stream.";
-  if (/^(?:Error: Failed to load extension|Extension error \()/m.test(stderr)) error ??= "Pi reported an extension error.";
+  if (extensionError) error ??= "Pi reported an extension error.";
   if (!sessionSeen || final?.stopReason !== "stop" || !answerText.trim()) error ??= final?.errorMessage || `No complete Pi answer (${final?.stopReason ?? "missing assistant"}).`;
+  // Non-numeric execFile errors describe launch/kill failures, not a Pi exit status.
+  const processError = output.error && !/^\d+$/.test(output.error) ? output.error : null;
+  const failureDetail = processError ?? (final?.errorMessage || (!final || final.stopReason === "error" ? stderr.trim() : ""));
+  const infraError = error !== null && !invalidJson && !extensionError && isTransientNetworkError(failureDetail);
   const inputs = assistants.map(({ usage }) => usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0);
   // Total billed context sent across assistant requests, not the size of only the last request.
   const contextTokens = inputs.length && inputs.every((n) => Number.isFinite(n) && n > 0) ? inputs.reduce((sum, n) => sum + n, 0) : null;
   const answer = error === null ? answerText : null;
   if (error && answerText) exposedTexts.push(answerText);
   return {
-    answer, exposedTexts,
+    answer, exposedTexts, infraError,
     response: {
-      error: error === null ? null : redactKey(error, key), elapsedMs: output.elapsedMs,
+      error: error === null ? null : redactKey(infraError ? failureDetail : error, key), elapsedMs: output.elapsedMs,
       answer: answer === null ? null : redactKey(answer, key), stdout: redactKey(stdout, key), stderr: redactKey(stderr, key),
       contextTokens, contextCharsEstimate: contextTokens === null ? null : 4 * contextTokens,
     },

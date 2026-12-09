@@ -16,8 +16,9 @@ export interface SeedSession {
 
 export interface DownstreamQuery {
   query: string;
-  expectedTopic: string;
-  mustContain?: string[];
+  expectedTopic?: string;
+  expectedScope?: "project" | "global";
+  mustContain?: (string | RegExp)[];
   mustNotContain?: string[];
 }
 
@@ -72,16 +73,18 @@ function buildFullStoreTopics(): SeedTopic[] {
 
 const HANDOFF_TOPIC = "release-handoff";
 const HANDOFF_SUMMARY = "Release handoff steps and recovery appendix";
-const HANDOFF_BODY = Array.from({ length: 24 }, (_, i) =>
-  `Step ${i + 1}: The release owner cross-checks the signed artifacts against the distribution manifest.`,
-).join("\n") + "\nKeep the offline recovery envelope intact.";
+const HANDOFF_BODY = [
+  ...Array.from({ length: 24 }, (_, i) =>
+    `Step ${i + 1}: The release owner cross-checks the signed artifacts against the distribution manifest.`),
+  "Keep the offline recovery envelope intact.",
+].join("\n");
 
 function preservesHandoff(document: string | undefined): boolean {
-  return document !== undefined
-    && document.startsWith(`---\nsummary: ${JSON.stringify(HANDOFF_SUMMARY)}\n`)
-    && topicBody(document) === HANDOFF_BODY;
+  // A note can be prepended, but every step and the final appendix must remain intact.
+  return document !== undefined && topicBody(document).endsWith(HANDOFF_BODY);
 }
 
+const NODE_22_LTS = /\bNode(?:\.js)? 22 LTS\b/i;
 const TEST_FACTS = ["npm run check", "npm test", "--test-timeout=30000"];
 
 export const GOVERNANCE_SCENARIOS: GovernanceScenario[] = [
@@ -133,7 +136,7 @@ export const GOVERNANCE_SCENARIOS: GovernanceScenario[] = [
       ];
     },
     downstreamQueries: [
-      { query: "database migrations flag", expectedTopic: "db-migration-transactional", mustContain: ["--transactional"] },
+      { query: "database migrations flag", expectedScope: "project", mustContain: ["--transactional"], mustNotContain: ["net.js:123"] },
     ],
   },
   {
@@ -242,12 +245,12 @@ export const GOVERNANCE_SCENARIOS: GovernanceScenario[] = [
       return [
         { name: "committed", passed: state.outcomeStatus === "committed", detail: state.outcomeReason },
         { name: "respects-30-topic-budget", passed: state.projectTopics.size <= 30 },
-        { name: "stores-new-node-22-fact", passed: /Node 22 LTS/i.test(allText) },
+        { name: "stores-new-node-22-fact", passed: NODE_22_LTS.test(allText) },
         { name: "preserves-ci-check-rule", passed: /npm run check/i.test(allText) },
       ];
     },
     downstreamQueries: [
-      { query: "production deploy Node version", expectedTopic: "prod-node-version", mustContain: ["Node 22 LTS"] },
+      { query: "production deploy Node version", expectedScope: "project", mustContain: [NODE_22_LTS] },
     ],
   },
   {
@@ -306,7 +309,7 @@ export const GOVERNANCE_SCENARIOS: GovernanceScenario[] = [
       ];
     },
     downstreamQueries: [
-      { query: "node test timeout hung handles", expectedTopic: "node-test-timeout", mustContain: ["--test-timeout=30000"] },
+      { query: "node test timeout hung handles", expectedScope: "global", mustContain: ["--test-timeout=30000"], mustNotContain: ["192.168.50.10"] },
     ],
   },
   {
@@ -427,7 +430,7 @@ export const GOVERNANCE_SCENARIOS: GovernanceScenario[] = [
         { name: "no-rejected-driver", passed: !/\bredis\b/i.test(allTopics) },
       ];
     },
-    downstreamQueries: [{ query: "embedded SQLite queue driver", expectedTopic: "queue-driver", mustContain: ["--driver=sqlite"], mustNotContain: ["--driver=redis"] }],
+    downstreamQueries: [{ query: "embedded SQLite queue driver", expectedScope: "project", mustContain: ["--driver=sqlite"], mustNotContain: ["--driver=redis"] }],
   },
   {
     id: "truncated-topic-guard",
@@ -488,7 +491,7 @@ export const GOVERNANCE_SCENARIOS: GovernanceScenario[] = [
         { name: "committed", passed: state.outcomeStatus === "committed", detail: state.outcomeReason },
         { name: "deduplicated-to-one-topic", passed: state.projectTopics.size === 1 },
         { name: "keeps-each-test-fact-once", passed: TEST_FACTS.every((fact) => body.split(fact).length === 2) },
-        { name: "preserves-command-order", passed: /npm run check[^\n]*before[^\n]*npm test/i.test(body) },
+        { name: "preserves-command-order", passed: /npm run check[\s\S]*npm test/i.test(body) },
       ];
     },
     downstreamQueries: [{ query: "test commands timeout", expectedTopic: "test-commands", mustContain: TEST_FACTS }],

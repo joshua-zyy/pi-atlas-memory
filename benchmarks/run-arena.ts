@@ -1,23 +1,51 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { readLongMemEval, sampleLongMemEval, SYNTHETIC_LONG_MEM_EVAL } from "./adapters/longmemeval.js";
 import { arenaPrompt, CODING_CASES, gradeAnswer, longMemEvalCase, type ArenaCase } from "./arena-cases.js";
 import { installPluginTemplate, piExecutable, prepareTrial, resolvePlugin, runPiTrial, type Plugin } from "./arena-pi.js";
-import { describeBenchModel, readBenchModel, redactKey } from "./model-settings.js";
+import { describeBenchModel, readBenchModel, redactKey, type BenchModel } from "./model-settings.js";
 import { positiveInteger, reportHeader, saveReport } from "./reporting.js";
 
-interface TrialTrace {
+const RETRY_BACKOFF_MS = [1500, 3000];
+
+export async function runArenaTrial(
+  trialDir: string, fixture: ArenaCase, plugin: Plugin, model: BenchModel | null, cli: string,
+  wait: (ms: number) => Promise<void> = delay,
+) {
+  const prompt = arenaPrompt(fixture);
+  const exposedTexts = new Set<string>();
+  for (let attempts = 1; ; attempts++) {
+    const attemptDir = await fs.mkdtemp(`${trialDir}-`);
+    try {
+      const prepared = await prepareTrial(attemptDir, fixture, plugin, prompt, model);
+      const measured = model ? await runPiTrial(cli, prepared, model.apiKey) : null;
+      // A failed attempt may already have exposed foreign data. Never discard that evidence.
+      for (const text of measured?.exposedTexts ?? []) exposedTexts.add(text);
+      if (!measured?.infraError || attempts > RETRY_BACKOFF_MS.length) {
+        return {
+          sandbox: prepared.sandbox, args: prepared.args, response: measured?.response ?? null,
+          checks: measured ? gradeAnswer(fixture, measured.answer, [...exposedTexts]) : null,
+          attempts: measured ? attempts : 0,
+          infraError: measured?.infraError ?? false,
+        };
+      }
+    } finally {
+      await fs.rm(attemptDir, { recursive: true, force: true, maxRetries: 5 });
+    }
+    await wait(RETRY_BACKOFF_MS[attempts - 1]);
+  }
+}
+
+type TrialTrace = Awaited<ReturnType<typeof runArenaTrial>> & {
   plugin: string;
   run: number;
   caseId: string;
   suite: ArenaCase["suite"];
-  sandbox: Awaited<ReturnType<typeof prepareTrial>>["sandbox"];
-  args: string[];
-  response: Awaited<ReturnType<typeof runPiTrial>>["response"] | null;
-  checks: ReturnType<typeof gradeAnswer> | null;
-}
+};
 
 function average(values: number[]): number | null {
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
@@ -37,6 +65,7 @@ function scorecard(traces: TrialTrace[]) {
     measured: observed.length,
     completed: observed.length - executionErrors,
     executionErrors,
+    infraErrors: traces.filter((row) => row.infraError).length,
     contextSamples: context.length,
     factChecks: facts.length,
     staleProbes: stale.length,
@@ -98,19 +127,9 @@ async function main() {
       for (let run = 1; run <= runs; run++) {
         for (const fixture of fixtures) {
           const trialDir = path.join(root, `trial-${traces.length + 1}`);
-          try {
-            const prepared = await prepareTrial(trialDir, fixture, plugin, arenaPrompt(fixture), model);
-            const measured = model ? await runPiTrial(pi.cli, prepared, model.apiKey) : null;
-            const response = measured?.response ?? null;
-            if (response?.error) console.error(`${plugin.label}/${fixture.id} #${run}: ${response.error}`);
-            traces.push({
-              plugin: plugin.label, run, caseId: fixture.id, suite: fixture.suite,
-              sandbox: prepared.sandbox, args: prepared.args, response,
-              checks: measured ? gradeAnswer(fixture, measured.answer, measured.exposedTexts) : null,
-            });
-          } finally {
-            await fs.rm(trialDir, { recursive: true, force: true, maxRetries: 5 });
-          }
+          const trial = await runArenaTrial(trialDir, fixture, plugin, model, pi.cli);
+          if (trial.response?.error) console.error(`${plugin.label}/${fixture.id} #${run}: ${trial.response.error}`);
+          traces.push({ plugin: plugin.label, run, caseId: fixture.id, suite: fixture.suite, ...trial });
         }
       }
     }
@@ -128,7 +147,7 @@ async function main() {
     })) };
   });
   const file = await saveReport({
-    ...header, protocol: "staged-plugins-visible-outputs", dryRun, suite, limit, runs, piVersion: pi.version,
+    ...header, protocol: "staged-plugins-visible-outputs-infra-retry", dryRun, suite, limit, runs, piVersion: pi.version,
     model: model ? describeBenchModel(model) : null,
     dataset: dataset ? { source: datasetFile ?? "synthetic", sha256: dataset.sha256, total: dataset.total, sampledQuestionIds: dataset.items.map((item) => item.question_id) } : null,
     plugins: resolved.map((plugin, i) => loadedPlugins[i] ?? plugin),
@@ -142,12 +161,17 @@ async function main() {
   const pct = (rate: number | null) => rate === null ? "n/a" : `${(rate * 100).toFixed(1)}%`;
   for (const score of scorecards) {
     console.log(`${score.plugin}: ${score.measured}/${score.trials} measured | facts ${pct(score.factHitRate)} | stale ${pct(score.staleFactRate)} | zero leak ${pct(score.zeroCrossProjectLeakRate)} | abstain ${pct(score.abstentionRate)} | errors ${pct(score.errorRate)} | avg ${score.avgLatencyMs?.toFixed(1) ?? "n/a"} ms | context ${score.avgContextTokens?.toFixed(1) ?? "n/a"} tokens / ${score.avgContextCharsEstimate?.toFixed(0) ?? "n/a"} est. chars`);
+    if (score.infraErrors) {
+      console.error(`Warning: ${score.plugin}: ${score.infraErrors} infrastructure failure(s) after ${RETRY_BACKOFF_MS.length + 1} attempts (included in execution errors).`);
+    }
   }
   console.log(`Report: ${file}`);
   if (error || traces.some((row) => row.response?.error)) process.exitCode = 1;
 }
 
-void main().catch((err) => {
-  console.error(String(err));
-  process.exitCode = 1;
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void main().catch((err) => {
+    console.error(String(err));
+    process.exitCode = 1;
+  });
+}
