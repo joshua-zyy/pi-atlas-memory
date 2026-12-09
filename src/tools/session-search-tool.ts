@@ -2,9 +2,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { DatabaseManager } from '../store/db.js';
 import { searchSessions, getIndexedMessageCount } from '../store/session-search.js';
-import { searchSessionAnchors, type SessionAnchorRange } from '../store/session-anchor-search.js';
-import type { SessionSearchConfig } from '../types.js';
-import { SESSIONS_DIR } from '../paths.js';
 import { createSharedToolResultRenderer } from './shared-output-view.js';
 import { searchResultView } from './tool-result-views.js';
 
@@ -17,7 +14,6 @@ interface SearchResult {
   outputTruncated?: boolean;
   snippetChars?: number;
   truncatedCount?: number;
-  ranges?: SessionAnchorRange[];
 }
 
 const DEFAULT_SNIPPET = 1_200;
@@ -35,48 +31,9 @@ function capOutput(text: string): { text: string; truncated: boolean } {
 export function registerSessionSearchTool(
   pi: ExtensionAPI,
   dbManager: DatabaseManager,
-  config: SessionSearchConfig = { variant: 'legacy' },
-  options: { sessionsDir?: string; beforeSearch?: () => Promise<void> } = {},
+  options: { beforeSearch?: () => Promise<void> } = {},
 ): void {
   const renderResult = createSharedToolResultRenderer(searchResultView);
-
-  if (config.variant === 'anchors') {
-    const sessionsDir = options.sessionsDir ?? SESSIONS_DIR;
-    pi.registerTool({
-      name: 'session_search',
-      label: 'Session Search',
-      description: "Search Pi session JSONL files in anchor mode using a Markdown request (from/to/cwd/limit + all/any/exclude: all terms must match, any requires at least one listed term, and exclude removes matching ranges). Output is plain text: count, optional message, then anchors as path:startLine-endLine with a short reason.\nExample:\nfrom: 2026-05-14\nto: 2026-05-15\nall:\n- alpha",
-      promptSnippet: 'Search past session JSONL files for compact source anchors',
-      promptGuidelines: [
-        'Use session_search with markdown only when the session search anchor mode is configured.',
-        'Use all for required terms, any for alternatives, and exclude for terms that must not appear in a returned range.',
-      ],
-      renderResult,
-      parameters: Type.Object({ markdown: Type.String({ description: 'Markdown request with optional from/to/cwd/limit fields and all/any/exclude lists.' }) }),
-      execute: async (_id, args: { markdown: string }) => {
-        if (!args.markdown?.trim()) return textReply('markdown is required', { success: false, message: 'markdown is required' });
-        const res = searchSessionAnchors(args.markdown, { sessionsDir });
-        if (!res.success) {
-          const message = res.message ?? 'Anchor session search failed.';
-          return textReply(message, { success: false, message });
-        }
-        const lines = [`count: ${res.ranges.length}`];
-        if (res.message) lines.push(`message: ${res.message}`);
-        if (res.ranges.length) {
-          lines.push('anchors:');
-          for (const r of res.ranges) {
-            const oneLine = r.reason ? r.reason.replace(/\s+/g, ' ').trim() : '';
-            const reason = oneLine.length <= 180 ? oneLine : `${oneLine.slice(0, 177)}...`;
-            lines.push(reason ? `- ${r.path}:${r.startLine}-${r.endLine} — ${reason}` : `- ${r.path}:${r.startLine}-${r.endLine}`);
-          }
-        }
-        const output = lines.join('\n');
-        return textReply(output, { success: true, count: res.ranges.length, message: res.message, output, ranges: res.ranges });
-      },
-    });
-    return;
-  }
-
   const beforeSearch = options.beforeSearch ?? (async () => {});
   pi.registerTool({
     name: 'session_search',

@@ -194,6 +194,7 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 | `/memory-index-sessions` | 在默认搜索模式下，将现有 Pi 会话导入本机 SQLite 索引。 |
 | `/memory-undo --list` · `/memory-undo <sha>` | 查看最近 10 次提交或定向撤销某次记忆改动（不回滚游标）。 |
 | `/memory-check` | 报告当前检出中未找到的明确项目文件/脚本引用。 |
+| `/memory-status` | 只读查看主题与置顶规则数量、Auto-Dream 状态、历史基线、会话索引数与引用健康度。 |
 | `/memory-history init` | 手动开启本地 Git 历史（非交互客户端用 `init --confirm`）。 |
 
 ## 存储结构与三条铁律
@@ -219,12 +220,11 @@ pi-claude-memory/
 3. **`global` 记忆永不后台自动写入** — 只能通过显式工具或带本地预览脱敏的 `/memory-dream --global` 更新。
 
 <details>
-<summary>容量预算、项目归属规则与纯锚点会话搜索</summary>
+<summary>容量预算与项目归属规则</summary>
 
 - **容量预算：** 每个作用域最多 30 个主题，单个新主题正文最多 4,000 字符，目录最多 100 行 / 3,000 字符（超出目录的主题仍可被搜索命中）。
 - **项目归属：** 按启动目录对应的规范化 Git 仓库根路径区分（关联 worktree 共享，同名不同根的仓库隔离）；非 Git 目录按真实路径区分，用户主目录和根目录无项目作用域。需要某仓库的记忆时，从该仓库启动 Pi。
 - **审阅批次：** 单批最多 8 个会话、含记忆快照共 60,000 字符。首次按最近 14 天修改时间筛选，未审完的范围不过期；Dream 审阅会话本身不参与后续采集。
-- **纯锚点会话搜索：** 在 `config.json` 中设置 `{"sessionSearch":{"variant":"anchors"}}` 可直接返回 JSONL 行号范围，不建 `sessions.db` 也不注册 `/memory-index-sessions`。
 
 </details>
 

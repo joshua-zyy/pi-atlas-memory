@@ -93,11 +93,9 @@ export async function saveAutoDreamConfig(root: string, autoDream: Partial<AutoD
 export function loadMemoryConfig(root: string): MemoryExtensionConfig {
   let raw: string;
   try { raw = fs.readFileSync(path.join(root, "config.json"), "utf8"); }
-  catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return { sessionSearch: { variant: "legacy" } }; throw err; }
+  catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return {}; throw err; }
   const config = JSON.parse(raw);
-  const variant = config?.sessionSearch?.variant;
-  if (variant !== undefined && variant !== "legacy" && variant !== "anchors") throw new Error('sessionSearch.variant must be "legacy" or "anchors".');
-  return { sessionSearch: { variant: variant ?? "legacy" }, autoDream: parseAutoDreamConfig(config?.autoDream) };
+  return { autoDream: parseAutoDreamConfig(config?.autoDream) };
 }
 
 const POLICY = `Read relevant topics with memory_read. Use memory_search when the index is not enough, and session_search for past conversations.

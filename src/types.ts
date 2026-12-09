@@ -1,7 +1,3 @@
-export interface SessionSearchConfig {
-  variant: "legacy" | "anchors";
-}
-
 export type AutoDreamReasoning = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface AutoDreamConfig {
@@ -19,6 +15,5 @@ export interface AutoDreamConfig {
 }
 
 export interface MemoryExtensionConfig {
-  sessionSearch: SessionSearchConfig;
   autoDream?: AutoDreamConfig;
 }

@@ -9,6 +9,7 @@ import { registerDreamCommand } from "./handlers/dream-command.js";
 import { registerAutoDream } from "./handlers/auto-dream.js";
 import { registerMemoryHistoryCommands } from "./handlers/memory-history.js";
 import { registerMemoryCheckCommand } from "./handlers/memory-check.js";
+import { registerMemoryStatusCommand } from "./handlers/memory-status.js";
 import { MemoryHistory } from "./store/memory-history.js";
 import { registerMemoryTools } from "./tools/topic-tools.js";
 import { loadMemoryConfig, captureMemoryPrompt } from "./prompt-context.js";
@@ -20,7 +21,7 @@ import { registerSessionSearchTool } from "./tools/session-search-tool.js";
 import { registerIndexSessionsCommand } from "./handlers/index-sessions.js";
 
 export default function memory(pi: ExtensionAPI): void {
-  const { sessionSearch: config, autoDream } = loadMemoryConfig(DATA_ROOT);
+  const { autoDream } = loadMemoryConfig(DATA_ROOT);
   const history = new MemoryHistory(DATA_ROOT);
   const global = new TopicStore(path.join(DATA_ROOT, "global"), history);
   const pins = (store: TopicStore) => new StandingInstructions(store.standingFile, undefined, undefined, undefined, history);
@@ -35,29 +36,33 @@ export default function memory(pi: ExtensionAPI): void {
   registerMemoryTools(pi, global, projectFor);
   registerMemoryHistoryCommands(pi, history);
   registerMemoryCheckCommand(pi, projectFor);
+  registerMemoryStatusCommand(pi, {
+    dataRoot: DATA_ROOT,
+    globalStore: global,
+    globalStanding: standing,
+    projectFor: (cwd) => { const p = projectFor(cwd); return p && { ...p, standing: pins(p.store) }; },
+    history,
+    db,
+  });
   registerDreamCommand(pi, DATA_ROOT, SESSIONS_DIR, history);
   registerAutoDream(pi, DATA_ROOT, SESSIONS_DIR, history, autoDream);
   registerStandingPinCommand(pi, standing, (cwd) => { const p = projectFor(cwd)?.store; return p && pins(p); });
-  registerSessionSearchTool(pi, db, config, { sessionsDir: SESSIONS_DIR, beforeSearch: () => joinSessionBackfill(backfill) });
-  if (config.variant === "legacy") registerIndexSessionsCommand(pi, db, SESSIONS_DIR);
+  registerSessionSearchTool(pi, db, { beforeSearch: () => joinSessionBackfill(backfill) });
+  registerIndexSessionsCommand(pi, db, SESSIONS_DIR);
 
   pi.on("session_start", async (_ev, ctx) => {
     snapshot = await captureMemoryPrompt(global, standing, projectFor(ctx.cwd)?.store);
-    if (config.variant === "legacy") {
-      scheduleSessionBackfill(db, SESSIONS_DIR, { state: backfill, notify: (msg, level) => { if (level !== "info") ctx.ui.notify(msg, level); } });
-    }
+    scheduleSessionBackfill(db, SESSIONS_DIR, { state: backfill, notify: (msg, level) => { if (level !== "info") ctx.ui.notify(msg, level); } });
   });
   pi.on("before_agent_start", (ev) => { Object.assign(ev.systemPromptOptions.sections, snapshot); });
 
-  if (config.variant === "legacy") {
-    const warn = (err: unknown) => reportLiveSessionIndexError(err, console.warn);
-    pi.on("message_end", (_ev, ctx) => { scheduleLiveSessionIndex(db, ctx.sessionManager, { state: live, onError: warn }); });
-    pi.on("session_shutdown", async (_ev, ctx) => {
-      closeLiveSessionIndex(live);
-      try {
-        await Promise.all([joinSessionBackfill(backfill), waitForLiveSessionIndex(undefined, live)]);
-        indexLiveSession(db, ctx.sessionManager);
-      } finally { closed = true; db.close(); }
-    });
-  }
+  const warn = (err: unknown) => reportLiveSessionIndexError(err, console.warn);
+  pi.on("message_end", (_ev, ctx) => { scheduleLiveSessionIndex(db, ctx.sessionManager, { state: live, onError: warn }); });
+  pi.on("session_shutdown", async (_ev, ctx) => {
+    closeLiveSessionIndex(live);
+    try {
+      await Promise.all([joinSessionBackfill(backfill), waitForLiveSessionIndex(undefined, live)]);
+      indexLiveSession(db, ctx.sessionManager);
+    } finally { closed = true; db.close(); }
+  });
 }

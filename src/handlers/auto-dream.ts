@@ -78,7 +78,7 @@ export function isProjectEligible(config: AutoDreamConfig, project: string, cwd?
   return !config.projects || config.projects.some((e) => matchesProjectEntry(e, project, gitCommonDir));
 }
 
-async function readRuntimeState(file: string): Promise<AutoDreamRuntimeState> {
+export async function readRuntimeState(file: string): Promise<AutoDreamRuntimeState> {
   const raw = await optionalFile(file);
   if (!raw) return {};
   try {

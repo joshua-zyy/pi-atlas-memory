@@ -11,14 +11,14 @@ let root = "";
 const makeDir = () => (root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-tool-test-")));
 afterEach(() => { if (root) fs.rmSync(root, { recursive: true, force: true }); root = ""; });
 
-function register(db: DatabaseManager, config?: { variant: "legacy" | "anchors" }, sessionsDir?: string) {
+function register(db: DatabaseManager) {
   let tool: any;
-  registerSessionSearchTool({ registerTool: (def: any) => { tool = def; } } as any, db, config, { sessionsDir });
+  registerSessionSearchTool({ registerTool: (def: any) => { tool = def; } } as any, db);
   return tool;
 }
 
 describe("registerSessionSearchTool", () => {
-  it("registers legacy schema, clamps limit/snippetChars, and bounds oversized/zero-result output", async () => {
+  it("registers schema, clamps limit/snippetChars, and bounds oversized/zero-result output", async () => {
     const db = new DatabaseManager(makeDir());
     try {
       const tool = register(db);
@@ -58,24 +58,5 @@ describe("registerSessionSearchTool", () => {
       assert.strictEqual(none.details.count, 0);
       assert.ok(none.content[0].text.length < 200);
     } finally { db.close(); }
-  });
-
-  it("registers and executes the anchor markdown-only schema when configured", async () => {
-    const sessionsDir = makeDir();
-    const file = path.join(sessionsDir, "s.jsonl");
-    fs.writeFileSync(file, `${JSON.stringify({ type: "message", timestamp: "2026-05-15T10:00:00.000Z", sessionId: "s1", cwd: "/work/p", message: { role: "user", content: "needle" } })}\n`);
-
-    const tool = register({} as any, { variant: "anchors" }, sessionsDir);
-    const schema = JSON.stringify(tool.parameters);
-    assert.match(schema, /markdown/);
-    assert.doesNotMatch(schema, /query/);
-    assert.match(tool.description, /all terms must match.*any requires at least one listed term.*exclude removes matching ranges/s);
-    assert.match(tool.promptGuidelines.join("\n"), /Use all for required terms/);
-
-    assert.strictEqual((await tool.execute("1", { markdown: "" })).details.success, false);
-    const res = await tool.execute("2", { markdown: "any:\n- needle" });
-    assert.strictEqual(res.details.success, true);
-    assert.deepStrictEqual(res.details.ranges.map((r: any) => [r.path, r.startLine, r.endLine]), [[file, 1, 1]]);
-    assert.match(res.content[0].text, /count: 1/);
   });
 });

@@ -194,6 +194,7 @@ Path: `$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`
 | `/memory-index-sessions` | Import existing Pi sessions into the local SQLite index (default search mode). |
 | `/memory-undo --list` · `/memory-undo <sha>` | List recent memory commits or reverse a specific commit without rewinding cursors. |
 | `/memory-check` | Report explicit project file/script references missing from the current checkout. |
+| `/memory-status` | Show read-only memory counts, Auto-Dream state, history HEAD, session index, and reference health. |
 | `/memory-history init` | Opt in to local Git history manually (`init --confirm` for non-interactive clients). |
 
 ## Storage Layout & Guarantees
@@ -219,12 +220,11 @@ pi-claude-memory/
 3. **`global` memory is never auto-written in the background** — only explicit tools or interactive `/memory-dream --global` with local preview.
 
 <details>
-<summary>Budgets, scope rules, and anchor-only session search</summary>
+<summary>Budgets and scope rules</summary>
 
 - **Budgets:** Up to 30 topics per scope, 4,000 chars per new topic body, and 100 lines / 3,000 chars per `MEMORY.md` index (topics outside the index remain searchable).
 - **Project scope:** Keyed by canonical Git root (shared across linked worktrees; isolated across same-name repos at different roots). Outside Git, keyed by real working directory; home and filesystem roots have no project scope. Start Pi inside the target repo to load its project memory.
 - **Review batches:** Up to 8 sessions and 60,000 chars per batch including the memory snapshot. First scan checks files modified in the last 14 days; unfinished ranges do not age out. Dream review sessions are excluded from later scans.
-- **Anchor-only session search:** Set `{"sessionSearch":{"variant":"anchors"}}` in `config.json` to return JSONL line ranges without building `sessions.db` or registering `/memory-index-sessions`.
 
 </details>
 
