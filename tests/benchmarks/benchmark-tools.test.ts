@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -19,7 +21,9 @@ import { observePiEvents } from "../../benchmarks/arena-events.js";
 import { prepareTrial, resolvePlugin, type Plugin } from "../../benchmarks/arena-pi.js";
 import { compareReports, renderComparison } from "../../benchmarks/compare-benchmarks.js";
 import { saveLlmReport } from "../../benchmarks/llm-report.js";
+import { describeBenchModel, readBenchModel, type BenchModel } from "../../benchmarks/model-settings.js";
 import { BENCHMARK_VERSION, REPO_ROOT, reportHeader } from "../../benchmarks/reporting.js";
+import { createModelTrace, createRegistry } from "../../benchmarks/run-llm-benchmark.js";
 
 const run = promisify(execFile);
 
@@ -28,6 +32,14 @@ async function temp(t: TestContext) {
   t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }));
   return dir;
 }
+
+const modelEnv = {
+  BENCH_API_BASE: "http://127.0.0.1:8000/v1/",
+  BENCH_API_KEY: "synthetic-bench-http-fixture",
+  BENCH_MODEL: "agentrouter2/gpt-6.2-sol",
+};
+
+const benchHeaders = { "X-Bench-Route": "loopback-fixture-route", "cOnTeNt-TyPe": "text/plain" };
 
 function officialShape(): LongMemEvalItem {
   return {
@@ -212,7 +224,7 @@ test("Arena stages separate writable module trees for npm and local trials", asy
   await fs.writeFile(dependency, "export const x = 1;\n");
   const npm: Plugin = { label: "npm:fixture-plugin", source: "npm", spec: "fixture-plugin", name: "fixture-plugin", entry, packageRoot };
   const local = await resolvePlugin(source);
-  const fixtureModel = { id: "never-called", baseUrl: "http://localhost:1/v1", apiKey: "only-a-fixture" };
+  const fixtureModel = { id: "never-called", baseUrl: "http://localhost:1/v1", apiKey: "only-a-fixture", api: "openai-completions", headers: {} } as const;
   for (const plugin of [npm, local]) {
     const runRoot = path.join(root, plugin.source);
     const first = await prepareTrial(path.join(runRoot, "1"), CODING_CASES[0], plugin, "question", fixtureModel);
@@ -245,6 +257,114 @@ test("Arena refuses local plugins inside an agent directory, even through a link
     if (previous === undefined) delete process.env[envKey];
     else process.env[envKey] = previous;
   }
+});
+
+test("bench model config accepts Responses with custom headers and keeps Chat Completions defaults", () => {
+  const model = readBenchModel({ ...modelEnv, BENCH_API: "openai-responses", BENCH_HEADERS_JSON: JSON.stringify(benchHeaders) });
+  assert.deepEqual(model, {
+    baseUrl: "http://127.0.0.1:8000/v1", apiKey: modelEnv.BENCH_API_KEY, id: modelEnv.BENCH_MODEL,
+    api: "openai-responses", headers: benchHeaders,
+  });
+  assert.deepEqual(describeBenchModel(model), { id: model.id, baseUrl: model.baseUrl, api: model.api });
+  const defaultModel = readBenchModel(modelEnv);
+  assert.equal(defaultModel.api, "openai-completions");
+  assert.deepEqual(defaultModel.headers, {});
+});
+
+test("bench model config rejects unsupported APIs, invalid header JSON and Authorization overrides", () => {
+  for (const BENCH_API of ["", "responses", "anthropic-messages"]) {
+    assert.throws(() => readBenchModel({ ...modelEnv, BENCH_API }), /BENCH_API must be openai-completions or openai-responses/);
+  }
+  for (const BENCH_HEADERS_JSON of ["{", "null", "[]", '"header"', '{"X-Token":1}', '{"X-Token":null}', '{"X-Token":""}', '{"X-Token":"  "}']) {
+    assert.throws(() => readBenchModel({ ...modelEnv, BENCH_HEADERS_JSON }), /BENCH_HEADERS_JSON must be a JSON object with non-empty string values/);
+  }
+  for (const name of ["authorization", "AUTHORIZATION", " Authorization "]) {
+    assert.throws(() => readBenchModel({ ...modelEnv, BENCH_HEADERS_JSON: JSON.stringify({ [name]: "fixture" }) }), /cannot override Authorization/);
+  }
+});
+
+test("Arena writes the selected API and custom headers only to its isolated model config", async (t) => {
+  const root = await temp(t);
+  const responses = readBenchModel({ ...modelEnv, BENCH_API: "openai-responses", BENCH_HEADERS_JSON: JSON.stringify(benchHeaders) });
+  for (const model of [responses, readBenchModel(modelEnv)]) {
+    const trial = await prepareTrial(path.join(root, model.api), CODING_CASES[0], await resolvePlugin("none"), "synthetic question", model);
+    const raw = await fs.readFile(path.join(trial.sandbox.agentDir, "models.json"), "utf8");
+    assert.ok(!raw.includes(model.apiKey));
+    const provider = JSON.parse(raw).providers["bench-endpoint"];
+    assert.equal(provider.api, model.api);
+    assert.equal(provider.apiKey, "$BENCH_API_KEY");
+    assert.deepEqual(provider.headers, model.api === "openai-responses" ? benchHeaders : undefined);
+    assert.deepEqual(provider.models[0].samplingParams, model.api === "openai-completions" ? { temperature: 0 } : undefined);
+  }
+});
+
+test("LLM transports forward headers and parse Responses text, incomplete status and usage on loopback", async (t) => {
+  const requests: { url?: string; method?: string; headers: IncomingHttpHeaders; body: unknown }[] = [];
+  const replies = [
+    { status: "completed", output_text: '{"operations":[]}', output: [{ type: "message", content: [{ type: "output_text", text: "fallback" }] }],
+      usage: { input_tokens: 25, output_tokens: 5, total_tokens: 30 } },
+    { status: "incomplete", output: [
+      { type: "reasoning", content: [{ type: "reasoning_text", text: "do not include" }] },
+      { type: "message", content: [{ type: "output_text", text: '{"operations":' }, { type: "output_text", text: "[]" }] },
+    ], usage: { input_tokens: 28, output_tokens: 7 } },
+    { choices: [{ finish_reason: "stop", message: { content: '{"operations":[]}' } }],
+      usage: { prompt_tokens: 19, completion_tokens: 4, total_tokens: 23 } },
+  ];
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const reply = replies[requests.length];
+    requests.push({ url: req.url, method: req.method, headers: req.headers, body: JSON.parse(raw) });
+    res.writeHead(reply ? 200 : 500, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ...reply, echoedAuthorization: req.headers.authorization }));
+  });
+  const listening = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  await listening;
+  t.after(() => new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  }));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const config = { ...modelEnv, BENCH_API_BASE: `http://127.0.0.1:${address.port}/v1/`, BENCH_HEADERS_JSON: JSON.stringify(benchHeaders) };
+  const systemPrompt = "Return a JSON object.";
+  const input = { role: "user", content: "Synthetic transcript", timestamp: 1 } as const;
+  const ask = async (api: BenchModel["api"]) => {
+    const model = readBenchModel({ ...config, BENCH_API: api });
+    const trace = createModelTrace();
+    const response = await createRegistry(model, trace).streamSimple(null, { systemPrompt, messages: [input] }, { maxTokens: 64 }).result();
+    return { model, trace, response };
+  };
+  const direct = await ask("openai-responses");
+  const nested = await ask("openai-responses");
+  const chat = await ask("openai-completions");
+  assert.deepEqual(requests.map(({ method, url }) => [method, url]), [["POST", "/v1/responses"], ["POST", "/v1/responses"], ["POST", "/v1/chat/completions"]]);
+  for (const { headers } of requests) {
+    assert.equal(headers["x-bench-route"], benchHeaders["X-Bench-Route"]);
+    assert.equal(headers["content-type"], "application/json");
+    assert.equal(headers.authorization, `Bearer ${modelEnv.BENCH_API_KEY}`);
+  }
+  const message = { role: input.role, content: input.content };
+  for (const entry of requests.slice(0, 2)) {
+    assert.deepEqual(entry.body, { model: modelEnv.BENCH_MODEL, instructions: systemPrompt, input: [message], max_output_tokens: 64 });
+  }
+  assert.deepEqual(requests[2].body, { model: modelEnv.BENCH_MODEL, messages: [{ role: "system", content: systemPrompt }, message], temperature: 0, max_tokens: 64 });
+  assert.deepEqual(direct.response, { stopReason: "stop", content: [{ type: "text", text: '{"operations":[]}' }] });
+  assert.deepEqual(nested.response, { stopReason: "length", content: [{ type: "text", text: '{"operations":[]' }] });
+  assert.deepEqual(direct.trace.usage, { prompt_tokens: 25, completion_tokens: 5, total_tokens: 30 });
+  assert.equal(nested.trace.usage?.prompt_tokens, 28);
+  assert.equal(nested.trace.usage?.completion_tokens, 7);
+  assert.equal(nested.trace.finishReason, "incomplete");
+  assert.deepEqual(chat.response, direct.response);
+  assert.equal(chat.trace.usage?.prompt_tokens, 19);
+  assert.equal(chat.trace.usage?.completion_tokens, 4);
+
+  const file = await saveLlmReport({ ...reportHeader("llm"), model: describeBenchModel(direct.model), traces: [direct.trace, nested.trace] }, direct.model.apiKey, await temp(t));
+  const saved = await fs.readFile(file, "utf8");
+  assert.ok(!saved.includes(direct.model.apiKey));
+  assert.ok(!saved.includes(benchHeaders["X-Bench-Route"]));
+  assert.equal(JSON.parse(saved).model.headers, undefined);
 });
 
 test("LLM report serialization masks credentials in reasons, check details and nested provider data", async (t) => {

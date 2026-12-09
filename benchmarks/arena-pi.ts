@@ -182,10 +182,14 @@ export async function prepareTrial(root: string, fixture: ArenaCase, plugin: Plu
   const projectSessionDir = projectSessions(sessionsDir, cwd);
   await writeJson(path.join(agentDir, "settings.json"), { compaction: { enabled: false }, retry: { enabled: false } });
   const modelId = model?.id ?? "offline-plan";
+  const api = model?.api ?? "openai-completions";
   await writeJson(path.join(agentDir, "models.json"), { providers: {
     [PROVIDER]: {
-      api: "openai-completions", baseUrl: model?.baseUrl ?? "http://127.0.0.1:1/v1", apiKey: "$BENCH_API_KEY",
-      models: [{ id: modelId, name: modelId, contextWindow: 128_000, maxTokens: 4096, samplingParams: { temperature: 0 } }],
+      api, baseUrl: model?.baseUrl ?? "http://127.0.0.1:1/v1", apiKey: "$BENCH_API_KEY",
+      ...(model && Object.keys(model.headers).length > 0 ? { headers: model.headers } : {}),
+      models: [{ id: modelId, name: modelId, contextWindow: 128_000, maxTokens: 4096,
+        ...(api === "openai-completions" ? { samplingParams: { temperature: 0 } } : {}),
+      }],
     },
   } });
   if (model) env.BENCH_API_KEY = model.apiKey;

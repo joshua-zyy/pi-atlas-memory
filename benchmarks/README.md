@@ -13,7 +13,10 @@ Run from the repo root after installing dev dependencies (Node ≥22.19, Git). T
 
 ## Real model runs
 
-Set `BENCH_API_BASE` to an OpenAI-compatible base URL such as `http://localhost:8000/v1`, `BENCH_API_KEY` to the endpoint's key, and `BENCH_MODEL` to its model ID. Arena uses Pi's streaming chat-completions transport; `bench:llm` uses non-streaming chat completions. Both request temperature 0, which does not make a remote model deterministic.
+Set `BENCH_API_BASE` to a base URL such as `http://localhost:8000/v1`, `BENCH_API_KEY` to the endpoint's key, and `BENCH_MODEL` to its model ID. Arena uses Pi's streaming transport; `bench:llm` sends non-streaming requests.
+
+- `BENCH_API`: `openai-completions` (default, `/chat/completions`, temperature 0) or `openai-responses` (`/responses`, no temperature override).
+- `BENCH_HEADERS_JSON`: optional extra headers, e.g. `'{"X-Router-Client":"benchmark"}'`. Use a JSON object with non-empty string values. `Authorization` is reserved for `BENCH_API_KEY` (case-insensitive). The header configuration is not included in reports.
 
 ```bash
 npm run bench:arena -- --plugins none,pi-claude-memory --suite all --limit 5 --runs 3

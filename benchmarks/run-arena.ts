@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { readLongMemEval, sampleLongMemEval, SYNTHETIC_LONG_MEM_EVAL } from "./adapters/longmemeval.js";
 import { arenaPrompt, CODING_CASES, gradeAnswer, longMemEvalCase, type ArenaCase } from "./arena-cases.js";
 import { installPluginTemplate, piExecutable, prepareTrial, resolvePlugin, runPiTrial, type Plugin } from "./arena-pi.js";
-import { readBenchModel, redactKey } from "./model-settings.js";
+import { describeBenchModel, readBenchModel, redactKey } from "./model-settings.js";
 import { positiveInteger, reportHeader, saveReport } from "./reporting.js";
 
 interface TrialTrace {
@@ -129,7 +129,7 @@ async function main() {
   });
   const file = await saveReport({
     ...header, protocol: "staged-plugins-visible-outputs", dryRun, suite, limit, runs, piVersion: pi.version,
-    model: model ? { id: model.id, baseUrl: model.baseUrl, temperature: 0 } : null,
+    model: model ? describeBenchModel(model) : null,
     dataset: dataset ? { source: datasetFile ?? "synthetic", sha256: dataset.sha256, total: dataset.total, sampledQuestionIds: dataset.items.map((item) => item.question_id) } : null,
     plugins: resolved.map((plugin, i) => loadedPlugins[i] ?? plugin),
     cases: fixtures.map(({ histories, ...fixture }) => ({
