@@ -738,7 +738,7 @@ test("one-time onboarding enables, persists config, auto-inits history, and supp
   assert.equal(selectCalls, 1);
   assert.ok(await first.history.head());
   const saved1 = JSON.parse(await fs.readFile(path.join(first.f.dataRoot, "config.json"), "utf8"));
-  assert.deepEqual(saved1.autoDream, { enabled: true, projects: [first.project] });
+  assert.deepEqual(saved1.autoDream, { enabled: true, promoteGlobal: true, projects: [first.project] });
 
   // 2) Dismiss with Esc writes nothing; choosing disable writes enabled:false and stops prompting.
   const second = await setupProjectFixture(t, false);

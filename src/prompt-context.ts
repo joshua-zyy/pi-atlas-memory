@@ -60,8 +60,12 @@ function parseAutoDreamConfig(raw: unknown): AutoDreamConfig | undefined {
   const cooldownHours = cfg.cooldownHours ?? DEFAULT_AUTO_DREAM_CONFIG.cooldownHours;
   if (typeof cooldownHours !== "number" || !Number.isFinite(cooldownHours) || cooldownHours < 0) throw new Error("autoDream.cooldownHours must be a finite number >= 0.");
 
+  const promoteGlobal = cfg.promoteGlobal;
+  if (promoteGlobal !== undefined && typeof promoteGlobal !== "boolean") throw new Error("autoDream.promoteGlobal must be a boolean.");
+
   return {
     enabled: true,
+    ...(promoteGlobal !== undefined ? { promoteGlobal } : {}),
     ...(projects ? { projects } : {}),
     ...(excludeProjects?.length ? { excludeProjects } : {}),
     ...(provider && modelId ? { provider, modelId } : {}),

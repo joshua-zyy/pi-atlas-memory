@@ -6,6 +6,7 @@ export type AutoDreamReasoning = "off" | "minimal" | "low" | "medium" | "high" |
 
 export interface AutoDreamConfig {
   enabled: boolean;
+  promoteGlobal?: boolean;
   projects?: string[];
   excludeProjects?: string[];
   provider?: string;

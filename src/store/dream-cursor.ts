@@ -31,7 +31,7 @@ export async function readDreamCursor(scopeDir: string, since: number): Promise<
   return { base, since: cursor.since, files: cursor.files };
 }
 
-export async function planDreamCursorUpdate(scopeDir: string, checkpoint: DreamCheckpoint): Promise<BatchFileWrite> {
+export async function planDreamCursorUpdate(scopeDir: string, checkpoint: DreamCheckpoint): Promise<{ file: string; content: string }> {
   if (!validCursor(checkpoint) || !Object.keys(checkpoint.files).length) throw new Error("No valid frozen Dream batch to mark.");
   const current = await readDreamCursor(scopeDir, checkpoint.since);
   if (current.base !== checkpoint.base) throw new Error("The Dream cursor changed. Start a new review instead of marking a stale batch.");

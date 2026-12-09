@@ -12,7 +12,14 @@ interface Topic { slug: string; summary: string; updated: string; content: strin
 
 export type TopicBatchOperation =
   | { action: "write"; topic: string; summary: string; content: string }
-  | { action: "patch"; topic: string; oldText: string; newText: string; summary?: string };
+  | { action: "patch"; topic: string; oldText: string; newText: string; summary?: string }
+  | { action: "merge"; source: string; target: string; summary: string; content: string }
+  | { action: "retire"; topic: string };
+
+export const TOPIC_LIMIT = 30;
+export const TOPIC_MAX_CHARS = 4000;
+export const AUTO_DREAM_MAX_OPS = 5;
+export const AUTO_DREAM_MAX_REMOVALS = 2;
 
 function topicSlug(input: string): string {
   const slug = input.trim().toLowerCase().replace(/\.md$/, "").replace(/[ _]+/g, "-");
@@ -160,30 +167,67 @@ export class TopicStore {
     if (at < 0) throw new Error(batch ? `old_text did not match in "${topic.slug}".` : "old_text did not match; read the current topic and retry.");
     if (body.indexOf(oldFrag, at + 1) >= 0) throw new Error(batch ? `old_text matched more than once in "${topic.slug}".` : "old_text matched more than once; provide more context.");
     const content = body.slice(0, at) + newText.replaceAll("\r\n", "\n") + body.slice(at + oldFrag.length);
-    if (content.length > 4000 && content.length > body.length) throw new Error("Keep topic content at or below 4,000 characters.");
+    if (content.length > TOPIC_MAX_CHARS && (batch || content.length > body.length)) throw new Error("Keep topic content at or below 4,000 characters.");
     return this.formatTopic(summary ?? topic.summary, content.replaceAll("\n", eol), eol);
   }
 
-  async planBatch(operations: TopicBatchOperation[]): Promise<BatchFileWrite[]> {
-    if (operations.length > 5) throw new Error("Auto-Dream allows at most 5 topic operations per batch.");
-    const existing = new Set(await this.slugs()), seen = new Set<string>(), writes: BatchFileWrite[] = [];
-    let finalCount = existing.size;
+  async count(): Promise<number> {
+    return (await this.slugs()).length;
+  }
+
+  async planBatch(
+    operations: TopicBatchOperation[],
+    options: { maxOps?: number; maxRemovals?: number } = {},
+  ): Promise<BatchFileWrite[]> {
+    const maxOps = options.maxOps ?? AUTO_DREAM_MAX_OPS;
+    const maxRemovals = options.maxRemovals ?? AUTO_DREAM_MAX_REMOVALS;
+    if (operations.length > maxOps) throw new Error(`Auto-Dream allows at most ${maxOps} topic operations per batch.`);
+    const existing = new Set(await this.slugs()), touched = new Set<string>(), writes: BatchFileWrite[] = [];
+    let finalCount = existing.size, removals = 0;
+    const claim = (slug: string) => {
+      if (touched.has(slug)) throw new Error(`Duplicate topic "${slug}" in Dream batch.`);
+      touched.add(slug);
+    };
     for (const op of operations) {
-      const slug = topicSlug(op.topic);
-      if (seen.has(slug)) throw new Error(`Duplicate topic "${slug}" in Dream batch.`);
-      seen.add(slug);
       if (op.action === "write") {
+        const slug = topicSlug(op.topic);
+        claim(slug);
         if (existing.has(slug) || await optionalFile(this.file(slug)) !== undefined) throw new Error(`Topic "${slug}" already exists; use patch instead of write.`);
-        if (++finalCount > 30) throw new Error("Scope would exceed 30 topics.");
-        if (op.content.length > 4000) throw new Error("Keep topic content at or below 4,000 characters.");
+        if (op.content.length > TOPIC_MAX_CHARS) throw new Error("Keep topic content at or below 4,000 characters.");
+        finalCount++;
         writes.push({ file: this.file(slug), content: this.formatTopic(op.summary, op.content) });
-      } else {
+      } else if (op.action === "patch") {
+        const slug = topicSlug(op.topic);
+        claim(slug);
         if (!op.oldText) throw new Error("old_text is required.");
         const topic = await this.load(slug);
         if (!topic) throw new Error(`Topic "${slug}" not found.`);
         writes.push({ file: this.file(slug), content: this.applyPatch(topic, op.oldText, op.newText, op.summary, true) });
+      } else if (op.action === "merge") {
+        const source = topicSlug(op.source), target = topicSlug(op.target);
+        if (source === target) throw new Error(`Cannot merge topic "${source}" into itself.`);
+        claim(source);
+        claim(target);
+        if (++removals > maxRemovals) throw new Error(`Auto-Dream allows at most ${maxRemovals} topic removals or merges per batch.`);
+        const sourceTopic = await this.load(source);
+        if (!sourceTopic) throw new Error(`Merge source topic "${source}" not found.`);
+        const targetTopic = await this.load(target);
+        if (!targetTopic) throw new Error(`Merge target topic "${target}" not found.`);
+        if (op.content.length > TOPIC_MAX_CHARS) throw new Error("Keep topic content at or below 4,000 characters.");
+        finalCount--;
+        writes.push({ file: this.file(target), content: this.formatTopic(op.summary, op.content) });
+        writes.push({ file: this.file(source), content: null });
+      } else {
+        const slug = topicSlug(op.topic);
+        claim(slug);
+        if (++removals > maxRemovals) throw new Error(`Auto-Dream allows at most ${maxRemovals} topic removals or merges per batch.`);
+        const topic = await this.load(slug);
+        if (!topic) throw new Error(`Topic "${slug}" not found.`);
+        finalCount--;
+        writes.push({ file: this.file(slug), content: null });
       }
     }
+    if (finalCount > TOPIC_LIMIT) throw new Error(`Scope would exceed ${TOPIC_LIMIT} topics.`);
     return writes;
   }
 

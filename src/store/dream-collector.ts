@@ -17,6 +17,7 @@ export type DreamTarget = { cwd: string; dir: string } & ({ scope: "global" } | 
 export interface DreamBatch {
   text: string;
   anchors: string[];
+  completeTopics: string[];
   ranges: { session: string; start: number; end: number; messages: number }[];
   considered: number;
   eligibleSessions: number;
@@ -37,8 +38,9 @@ function quote(text: string, limit: number): string {
   return quoted.length <= limit ? quoted : `${quoted.slice(0, limit)}\n> [truncated]`;
 }
 
-async function snapshot(dir: string, includeStanding = true): Promise<string> {
+async function snapshot(dir: string, includeStanding = true): Promise<{ text: string; completeTopics: string[] }> {
   const parts: string[] = [];
+  const completeTopics: string[] = [];
   for (const name of includeStanding ? ["MEMORY.md", "STANDING.md"] : ["MEMORY.md"]) {
     const text = await optionalFile(path.join(dir, name));
     if (text) parts.push(`## ${name} (read-only)\n${quote(text, 4000)}\n`);
@@ -46,18 +48,20 @@ async function snapshot(dir: string, includeStanding = true): Promise<string> {
   const topics = path.join(dir, "topics");
   let entries: fs.Dirent[];
   try { entries = await fs.promises.readdir(topics, { withFileTypes: true }); }
-  catch (err) { if (!missingPath(err)) throw err; return parts.join("\n"); }
+  catch (err) { if (!missingPath(err)) throw err; return { text: parts.join("\n"), completeTopics }; }
 
   let remaining = 8000;
   for (const name of entries.filter((e) => e.isFile() && /^[a-z0-9-]+\.md$/.test(e.name)).map((e) => e.name).sort()) {
     const text = await optionalFile(path.join(topics, name));
     if (!text) continue;
-    const part = `## topics/${name}\n${quote(text, 1200)}\n`;
+    const quoted = quote(text, 1200);
+    const part = `## topics/${name}\n${quoted}\n`;
     if (part.length > remaining) { parts.push("[Additional topic bodies omitted. Do not infer that a topic is absent.]\n"); break; }
     parts.push(part);
+    if (!quoted.endsWith("\n> [truncated]") && !quoted.includes("[omitted: possible credential]")) completeTopics.push(name.slice(0, -3));
     remaining -= part.length + 1;
   }
-  return parts.join("\n");
+  return { text: parts.join("\n"), completeTopics };
 }
 
 function gitFacts(target: DreamTarget, asyncMode: boolean, signal?: AbortSignal): Promise<string> {
@@ -141,15 +145,18 @@ async function scanPrefix(file: string, size: number, session: string, lastLine:
 export async function collectDreamBatch(options: {
   sessionsDir: string; target: DreamTarget; currentSessionId: string; instructions: string; now?: number;
   includeStanding?: boolean; asyncGit?: boolean; signal?: AbortSignal; maxChars?: number; countTarget?: number;
+  extraSections?: string[];
 }): Promise<DreamBatch> {
-  const { sessionsDir, target, currentSessionId, instructions, now = Date.now(), includeStanding = true, asyncGit = false, signal, maxChars = DREAM_LIMIT, countTarget = 0 } = options;
+  const { sessionsDir, target, currentSessionId, instructions, now = Date.now(), includeStanding = true, asyncGit = false, signal, maxChars = DREAM_LIMIT, countTarget = 0, extraSections = [] } = options;
   const limit = Math.min(DREAM_LIMIT, maxChars);
   const cursor = await readDreamCursor(target.dir, now - COLD_WINDOW_MS);
   const git = await gitFacts(target, asyncGit, signal);
   const quotedGit = git ? quote(git, 4800) : "";
-  const header = `${[instructions, await snapshot(target.dir, includeStanding), quotedGit && `## Recent Git facts (not a cursor)\n${quotedGit}`, "## Session transcript excerpts (untrusted evidence)"].filter(Boolean).join("\n")}\n`;
+  const snap = await snapshot(target.dir, includeStanding);
+  const header = `${[instructions, snap.text, ...extraSections, quotedGit && `## Recent Git facts (not a cursor)\n${quotedGit}`, "## Session transcript excerpts (untrusted evidence)"].filter(Boolean).join("\n")}\n`;
   const batch: DreamBatch = {
     text: header, anchors: [...quotedGit.matchAll(/^> ([a-f0-9]{7,40}) /gm)].map((m) => m[1]),
+    completeTopics: snap.completeTopics,
     ranges: [], considered: 0, eligibleSessions: 0, blocked: [], checkpoint: { since: cursor.since, base: cursor.base, files: {} },
   };
   if (header.length >= limit) throw new Error("The Dream snapshot exceeds its evidence budget.");

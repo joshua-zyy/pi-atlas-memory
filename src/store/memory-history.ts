@@ -4,14 +4,16 @@ import { git } from "./local-git.js";
 import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
 import { TopicStore, atomicWrite, optionalFile } from "./topic-store.js";
 
-export interface BatchFileWrite { file: string; content: string; }
-export interface BatchJournalFile { path: string; before: string | null; after: string; }
+export interface BatchFileWrite { file: string; content: string | null; }
+export interface BatchJournalFile { path: string; before: string | null; after: string | null; }
 export interface BatchJournal { version: 1; baselineHead: string; commitSubject: string; files: BatchJournalFile[]; }
 export interface CommitBatchOptions { expectedHead: string; journalFile: string; subject: string; files: BatchFileWrite[]; verify?: () => Promise<void>; }
 export type BatchRecoveryStatus = "none" | "cleaned" | "recovered";
 
 const SCOPES = /^(global|projects\/[a-z0-9-]+)\/(STANDING\.md|dream-cursor\.json|topics\/[a-z0-9-]+\.md)$/;
+const DELETABLE_TOPIC = /^(global|projects\/[a-z0-9-]+)\/topics\/[a-z0-9-]+\.md$/;
 const isBatchSource = (file: string) => SCOPES.test(file) && !file.endsWith("/STANDING.md");
+const isDeletableBatchSource = (file: string) => DELETABLE_TOPIC.test(file);
 const EXCLUDE = `/*\n!/global/\n/global/*\n!/global/STANDING.md\n!/global/dream-cursor.json\n!/global/topics/\n/global/topics/*\n!/global/topics/*.md\n!/projects/\n/projects/*\n!/projects/*/\n/projects/*/*\n!/projects/*/STANDING.md\n!/projects/*/dream-cursor.json\n!/projects/*/topics/\n/projects/*/topics/*\n!/projects/*/topics/*.md\n`;
 const nulPaths = (data: Buffer) => data.toString("utf8").split("\0").filter(Boolean);
 const nulData = (paths: string[]) => Buffer.from(paths.map((f) => `${f}\0`).join(""));
@@ -146,10 +148,12 @@ export class MemoryHistory {
     const files = j.files.map((item): BatchJournalFile => {
       const e = item as Record<string, unknown>;
       if (!e || typeof e !== "object" || typeof e.path !== "string" || seen.has(e.path)
-        || (e.before !== null && typeof e.before !== "string") || typeof e.after !== "string") {
+        || (e.before !== null && typeof e.before !== "string")
+        || (e.after !== null && typeof e.after !== "string")) {
         throw new Error("Invalid Auto-Dream recovery journal entry.");
       }
       if (!isBatchSource(e.path)) throw new Error(`Invalid Auto-Dream recovery journal path: ${e.path}`);
+      if (e.after === null && !isDeletableBatchSource(e.path)) throw new Error(`Invalid Auto-Dream recovery journal deletion: ${e.path}`);
       seen.add(e.path);
       return { path: e.path, before: e.before, after: e.after };
     });
@@ -170,6 +174,10 @@ export class MemoryHistory {
     }
     for (const e of journal.files) {
       await this.checkSourcePath(e.path);
+      if (e.before === null) {
+        const inBaseline = (await this.run(["cat-file", "-e", `${journal.baselineHead}:${e.path}`], { accept: [1, 128] })).code === 0;
+        if (inBaseline) throw new Error(`Refusing to recover ${e.path}: journal claims before=null for a file present in baseline HEAD.`);
+      }
       const cur = (await optionalFile(path.join(this.root, ...e.path.split("/")))) ?? null;
       if (cur !== e.before && cur !== e.after) throw new Error(`Refusing to recover ${e.path}: unexpected manual edits detected. Review the local memory repository manually.`);
     }
@@ -201,21 +209,28 @@ export class MemoryHistory {
       if (head !== options.expectedHead) throw new Error("Memory history HEAD changed during Dream; discarding stale batch.");
 
       const seen = new Set<string>();
-      const planned: { abs: string; rel: string; content: string; before: string | null }[] = [];
+      const planned: { abs: string; rel: string; content: string | null; before: string | null }[] = [];
       for (const item of options.files) {
         const rel = path.relative(this.root, item.file).split(path.sep).join("/");
         if (!isBatchSource(rel)) throw new Error(`Not an allowed Auto-Dream batch source: ${rel}`);
+        if (item.content === null && !isDeletableBatchSource(rel)) throw new Error(`Not an allowed Auto-Dream batch deletion: ${rel}`);
         if (seen.has(rel)) throw new Error(`Duplicate target in batch commit: ${rel}`);
         seen.add(rel);
         await this.checkSourcePath(rel);
-        planned.push({ abs: item.file, rel, content: item.content, before: (await optionalFile(item.file)) ?? null });
+        const abs = path.join(this.root, ...rel.split("/"));
+        const before = (await optionalFile(abs)) ?? null;
+        if (item.content === null && before === null) throw new Error(`Cannot remove missing memory source: ${rel}`);
+        planned.push({ abs, rel, content: item.content, before });
       }
       const journal: BatchJournal = { version: 1, baselineHead: head, commitSubject: options.subject, files: planned.map(({ rel, before, content }) => ({ path: rel, before, after: content })) };
       await fs.mkdir(path.dirname(options.journalFile), { recursive: true });
       await atomicWrite(options.journalFile, `${JSON.stringify(journal, null, 2)}\n`);
       const relPaths = planned.map((p) => p.rel);
       try {
-        for (const p of planned) { await fs.mkdir(path.dirname(p.abs), { recursive: true }); await atomicWrite(p.abs, p.content); }
+        for (const p of planned) {
+          if (p.content === null) await fs.rm(p.abs, { force: true });
+          else { await fs.mkdir(path.dirname(p.abs), { recursive: true }); await atomicWrite(p.abs, p.content); }
+        }
         await this.add(relPaths);
         await this.commit(relPaths, options.subject);
       } catch (err) {
