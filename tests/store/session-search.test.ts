@@ -47,6 +47,29 @@ describe('session-search', () => {
     assert.strictEqual(searchSessions(dbManager, 'nonexistent-xyz').length, 0);
   });
 
+  it('matches Windows project names and exact paths across case and slash styles', () => {
+    const legacyCwd = 'C:\\work\\My-App\\';
+    indexSession(dbManager, session({ id: 'legacy', project: legacyCwd, cwd: legacyCwd }));
+    indexSession(dbManager, session({ id: 'other', project: 'MY-APP', cwd: 'D:/work/my-app/' }));
+    indexSession(dbManager, session({ id: 'child', project: 'child', cwd: 'C:/work/my-app/child' }));
+    const hits = (project: string) => searchSessions(dbManager, 'Prisma', { project, role: 'user' }).map((r) => r.sessionId).sort();
+
+    assert.deepStrictEqual(hits('my-app'), ['legacy', 'other']);
+    assert.deepStrictEqual(hits('c:/WORK/my-app'), ['legacy']);
+    assert.deepStrictEqual(hits('c:\\work\\my-app\\'), ['legacy']);
+    assert.deepStrictEqual(hits('D:\\WORK\\MY-APP'), ['other']);
+    assert.deepStrictEqual(hits('C:/elsewhere/my-app'), []);
+  });
+
+  it('treats LIKE wildcards literally when matching legacy project names', () => {
+    for (const name of ['repo%_', 'repoX_', 'repo%X']) {
+      const cwd = `C:/work/${name}`;
+      indexSession(dbManager, session({ id: name, project: cwd, cwd }));
+    }
+    const hits = searchSessions(dbManager, 'Prisma', { project: 'REPO%_', role: 'user' });
+    assert.deepStrictEqual(hits.map((r) => r.sessionId), ['repo%_']);
+  });
+
   it('handles natural language, phrases, operators, hyphenated barewords (#307), and malformed queries', () => {
     indexSession(dbManager, session());
     indexSession(dbManager, session({

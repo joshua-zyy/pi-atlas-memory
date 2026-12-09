@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { parseSessionFile, getSessionFiles, isSessionFile } from '../../src/store/session-parser.js';
+import { parseSessionManagerSnapshot } from '../../src/store/session-indexer.js';
 
 const hdr = (id = 's1', cwd = '/test') => JSON.stringify({ type: 'session', id, timestamp: '2026-05-03T00:00:00Z', cwd });
 const msg = (id: string, role: string, content: unknown) => JSON.stringify({ type: 'message', id, parentId: null, timestamp: '2026-05-03T00:01:00Z', message: { role, content, timestamp: 1 } });
@@ -38,6 +39,20 @@ describe('session-parser', () => {
     assert.strictEqual(res.messages[0].content, 'Hello');
     assert.strictEqual(res.messages[1].content, 'Checking...');
     assert.deepStrictEqual(res.messages[1].toolCalls, ['read', 'bash']);
+  });
+
+  it('extracts the project from Windows file and live session headers and ignores trailing separators', () => {
+    for (const cwd of ['C:\\work\\my-app', 'C:/work\\my-app\\/']) {
+      const res = parseSessionFile(write('windows.jsonl', hdr('windows', cwd)));
+      assert.ok(res);
+      assert.strictEqual(res.project, 'my-app');
+      assert.strictEqual(res.cwd, cwd);
+      const live = parseSessionManagerSnapshot({
+        getHeader: () => ({ id: res.id, cwd, timestamp: res.startedAt }),
+        getEntries: () => [],
+      });
+      assert.strictEqual(live?.project, 'my-app');
+    }
   });
 
   it('returns null for empty or headerless files and handles UTF-8 BOM', () => {

@@ -43,6 +43,10 @@ export function extractToolCalls(content: unknown): string[] | undefined {
 
 const stripBom = (text: string) => (text.startsWith('\uFEFF') ? text.slice(1) : text);
 
+export function projectNameFromCwd(cwd: string): string {
+  return cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+}
+
 export function parseSessionFile(filePath: string): ParsedSession | null {
   const lines = stripBom(fs.readFileSync(filePath, 'utf-8')).split('\n').filter((l) => l.trim());
   if (!lines.length) return null;
@@ -77,7 +81,7 @@ export function parseSessionFile(filePath: string): ParsedSession | null {
   if (!sessionId || !sessionCwd || !sessionTimestamp) return null;
   return {
     id: sessionId,
-    project: sessionCwd.split('/').pop() ?? sessionCwd,
+    project: projectNameFromCwd(sessionCwd),
     cwd: sessionCwd,
     startedAt: sessionTimestamp,
     endedAt: null,

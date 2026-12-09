@@ -27,6 +27,8 @@ export interface SessionSearchOptions {
 
 type SearchMatch = { type: 'fts'; query: string } | { type: 'like'; terms: string[] };
 
+const escapeLike = (text: string) => text.replace(/[\\%_]/g, '\\$&');
+
 export function searchSessions(dbManager: DatabaseManager, query: string, options: SessionSearchOptions = {}): SessionSearchResult[] {
   if (!query.trim()) return [];
   const { limit = 10, project, role, since } = options;
@@ -41,9 +43,19 @@ export function searchSessions(dbManager: DatabaseManager, query: string, option
     } else {
       if (!match.terms.length) return [];
       conds.push(`(${match.terms.map(() => "m.content LIKE ? ESCAPE '\\'").join(' OR ')})`);
-      for (const t of match.terms) params.push(`%${t.replace(/[\\%_]/g, '\\$&')}%`);
+      for (const t of match.terms) params.push(`%${escapeLike(t)}%`);
     }
-    if (project) { conds.push('s.project = ?'); params.push(project); }
+    if (project) {
+      const normalizedCwd = "RTRIM(LOWER(REPLACE(s.cwd, '\\', '/')), '/')";
+      if (/[\\/]/.test(project)) {
+        conds.push(`${normalizedCwd} = LOWER(?)`);
+        params.push(project.replace(/\\/g, '/').replace(/\/+$/, ''));
+      } else {
+        // Older Windows indexes stored the full path in project, so also check the cwd basename.
+        conds.push(`(LOWER(s.project) = LOWER(?) OR ${normalizedCwd} LIKE LOWER(?) ESCAPE '\\')`);
+        params.push(project, `%/${escapeLike(project)}`);
+      }
+    }
     if (role) { conds.push('m.role = ?'); params.push(role); }
     if (since) { conds.push('m.timestamp >= ?'); params.push(since); }
 

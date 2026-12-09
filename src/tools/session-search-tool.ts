@@ -87,7 +87,7 @@ export function registerSessionSearchTool(
     renderResult,
     parameters: Type.Object({
       query: Type.String({ description: 'Search query. Use natural language or specific terms.' }),
-      project: Type.Optional(Type.String({ description: 'Filter by project name (optional).' })),
+      project: Type.Optional(Type.String({ description: 'Filter by project name or exact working directory path (optional).' })),
       role: Type.Optional(Type.Union([Type.Literal('user'), Type.Literal('assistant')], { description: 'Filter by message role (optional).' })),
       limit: Type.Optional(Type.Number({ description: 'Maximum results to return (default: 10, min: 1, max: 20).', minimum: 1, maximum: 20 })),
       snippetChars: Type.Optional(Type.Number({ description: `Maximum characters per result snippet (default: ${DEFAULT_SNIPPET}, max: ${MAX_SNIPPET}).`, minimum: 100, maximum: MAX_SNIPPET })),

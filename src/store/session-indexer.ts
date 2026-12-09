@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { DEFAULT_MAX_MESSAGE_CONTENT_LENGTH } from '../constants.js';
 import { DatabaseManager } from './db.js';
-import { extractTextContent, extractToolCalls, getSessionFiles, isSessionFile, parseSessionFile, type ParsedSession } from './session-parser.js';
+import { extractTextContent, extractToolCalls, getSessionFiles, isSessionFile, parseSessionFile, projectNameFromCwd, type ParsedSession } from './session-parser.js';
 
 export const LAST_SESSION_BACKFILL_KEY = 'last_session_backfill';
 export const SESSION_BACKFILL_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -63,7 +63,7 @@ export function parseSessionManagerSnapshot(sm: SessionManagerSnapshot): ParsedS
     const content = extractTextContent(e.message.content);
     if (content) messages.push({ id: e.id, role, content, timestamp: e.timestamp, toolCalls: role === 'assistant' ? extractToolCalls(e.message.content) : undefined });
   }
-  return { id: header.id, project: header.cwd.split('/').pop() ?? header.cwd, cwd: header.cwd, startedAt: header.timestamp, endedAt: null, messages };
+  return { id: header.id, project: projectNameFromCwd(header.cwd), cwd: header.cwd, startedAt: header.timestamp, endedAt: null, messages };
 }
 
 export const indexCurrentSession = (dbManager: DatabaseManager, sm: SessionManagerSnapshot): IndexResult | null => {
