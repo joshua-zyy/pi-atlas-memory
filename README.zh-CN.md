@@ -95,9 +95,9 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 | 对比维度 | 手动 `/memory-dream` | 后台 `Auto-Dream` |
 | --- | --- | --- |
 | **默认状态** | 随时手动调用 | **默认关闭**（Git 仓库累计满 5 个新会话时弹出一次性引导） |
-| **作用范围** | 当前项目，或 `--global`（先本地预览脱敏） | **仅限 Git 项目——绝不碰 `global` 记忆与 `STANDING.md`** |
-| **发送给模型** | 筛选后的会话摘录 + 作用域记忆快照 + 近期 Git 摘要 | 筛选后的项目会话摘录 + 当前项目 `MEMORY.md` 与部分主题正文 + 近期 Git 摘要 |
-| **确认与落盘** | 生成带 `[会话ID:行号]` 出处的提案表，回复 `执行 1` 才写入 | 全有或全无单提交事务（仅 `write`/`patch`，不自动删除）；记忆仓有未提交手改时在调模型前直接停止 |
+| **作用范围** | 当前项目，或 `--global`（先本地预览脱敏） | **Git 项目**（开启 `promoteGlobal: true` 时可在确定性隐私门禁下将脱敏通用经验晋升至 `global`；**绝不碰 `STANDING.md`**） |
+| **发送给模型** | 筛选后的会话摘录 + 作用域记忆快照 + 近期 Git 摘要 | 筛选后的项目会话摘录 + 当前项目 `MEMORY.md` 与主题摘录 + 只读 `/memory-check` 信号 + 近期 Git 摘要 |
+| **确认与落盘** | 生成带 `[会话ID:行号]` 出处的提案表，回复 `执行 1` 才写入 | 全有或全无单提交事务（支持 `write`/`patch`/`merge`/`retire`，单批最多 5 项项目操作、最多 2 项合并/退役，禁止删除截断主题）；记忆仓有未提交手改时在调模型前直接停止 |
 | **撤销方式** | 开启本地历史后支持 `/memory-undo` | 首次达标运行时自动初始化本地 Git 历史，支持 `/memory-undo <sha>` 一键撤销 |
 
 #### 零配置一次性引导
@@ -147,6 +147,7 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 {
   "autoDream": {
     "enabled": true,
+    "promoteGlobal": true,
     "projects": ["D:/work/my-repo"],
     "excludeProjects": ["D:/work/private-repo"],
     "provider": "anthropic",
@@ -160,6 +161,7 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 }
 ```
 
+- 设置 `promoteGlobal: true` 后，后台可将不含私密信息的跨项目通用经验经确定性隐私门禁校验后写入 `global`（拦截密钥、本地/相对路径、仓库名、SHA、会话锚点与内网地址）；省略或设为 `false` 则严格只写当前项目。
 - 用仓库路径或项目 ID 设置 `projects` 限定范围；省略则覆盖全部 Git 项目（拒绝 `"*"`）。
 - `provider` 与 `modelId` 同时省略表示跟随当前会话模型；同时填写则严格锁定指定模型，失败时不回退。
 - 若当前模型依赖前台 `before_provider_headers` / `before_provider_request` 钩子，后台 `streamSimple()` 可能会失败并安全退避，此时可显式锁定直连的 `provider` + `modelId`。
@@ -169,6 +171,7 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 ### 3. 本地历史、撤销与引用巡检
 
 - **`/memory-undo --list` 与 `/memory-undo <sha>`**：查看最近 10 次记忆提交或定向撤销某次改动；自动重建受影响的 `MEMORY.md`，不回滚 Dream 游标。
+- **`/memory-status`**：本地只读状态面板，一屏查看项目/全局主题与置顶规则数、Auto-Dream 开关与最近提交/退避报错、本地 Git 历史 `HEAD`、SQLite 会话索引数及当前检出引用健康度。
 - **`/memory-check`**：只读巡检**当前 worktree** 中项目主题引用的文件路径（`./path`）和根 `npm run <name>` 脚本，只报告当前检出未找到的项，不改文件、不调模型。
 - **`/memory-history init`（按需）**：仅当你**不开 Auto-Dream、只想单独使用本地 Git 撤销**（或无 UI 客户端用 `init --confirm`）时才需要运行。不配置远端，删除的文字会留在本地 `.git` 历史里；需要 `PATH` 上有 `git`。
 
@@ -217,7 +220,7 @@ pi-claude-memory/
 **三条架构铁律：**
 1. **Markdown 主题是唯一真源** — `MEMORY.md` 由主题生成，SQLite 仅索引历史会话。
 2. **`STANDING.md` 严格用户手写只读** — 模型工具、后台 Auto-Dream 和崩溃恢复均绝不修改。
-3. **`global` 记忆永不后台自动写入** — 只能通过显式工具或带本地预览脱敏的 `/memory-dream --global` 更新。
+3. **严格的全局隐私边界** — 后台 `global` 晋升仅在显式开启 `promoteGlobal: true` 时启用，且必须通过确定性隐私门禁（拦截密钥、路径、仓库标识、SHA 与会话锚点）。
 
 <details>
 <summary>容量预算与项目归属规则</summary>
@@ -236,7 +239,7 @@ pi-claude-memory/
 | 提示词注入 | 全局、项目各一份短目录，加上用户置顶规则。 | 默认只注入策略，可切换为完整记忆注入；两种模式均支持置顶规则。 |
 | 更新机制 | 按主题显式操作；`patch` 只替换唯一精确匹配片段。 | 按条目新增、替换、移除；替换和移除按子串匹配。 |
 | 离线整理 | `--dry-run` 本地零成本试扫；生成提案用 Pi 当前模型。 | 可手动同步本地 Markdown；`/memory-consolidate` 依赖模型。 |
-| 后台写入 | 默认关闭；可选项目级 Auto-Dream（仅 `write`/`patch`，不碰全局与 `STANDING.md`），本地 Git 原子提交可撤销。 | 后台审查、纠正保存和会话收尾均可写入记忆。 |
+| 后台写入 | 默认关闭；可选 Auto-Dream（支持 `write`/`patch`/`merge`/`retire` 及隐私门禁全局晋升），本地 Git 原子提交可撤销。 | 后台审查、纠正保存和会话收尾均可写入记忆。 |
 
 ## 开发与致谢
 

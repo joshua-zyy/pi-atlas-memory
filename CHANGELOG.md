@@ -2,6 +2,25 @@
 
 This file records changes to the Pi Claude Memory fork (derived from `pi-hermes-memory`; earlier upstream history is preserved in git history).
 
+## [1.4.0]
+
+### Added
+
+- Autonomous Auto-Dream topic consolidation with `merge` and `retire` operations (bounded to at most 5 project ops and 2 removals per batch, refusing to remove truncated or credential-redacted topics, and self-healing full 30/30 topic stores inside a single reversible local Git commit).
+- Opt-in sanitized global promotion (`autoDream.promoteGlobal`, enabled by the interactive onboarding selector) protected by a deterministic privacy gate that blocks secrets, local/relative paths, repo names, project IDs, SHAs, session anchors, private IPs, and SSH remotes.
+- Read-only `/memory-status` command showing project/global topic and pin counts, Auto-Dream configuration and last commit/failure backoff state, local Git history `HEAD`, SQLite session index counts, and current worktree reference health without creating files or calling a model.
+- Auto-Dream failure visibility: persists failure reasons and consecutive failure counts, surfaces once-per-backoff startup notices, and feeds read-only `/memory-check` stale-reference signals into background consolidation prompts.
+- Local benchmark suite (`npm run bench`, `bench:llm`, `bench:arena`, `bench:compare`) with retrieval, privacy-gate, throughput, governance, LongMemEval, and cross-plugin Arena evaluation (excluded from the published npm tarball).
+
+### Changed
+
+- Removed the experimental `anchors` session-search mode (`sessionSearch.variant`); `session_search` now uses SQLite FTS5 exclusively and `/memory-index-sessions` is always registered.
+
+### Fixed
+
+- Normalized Windows backslash paths (`\` vs `/`) in `session_parser`, `session_indexer`, and `session_search` so project-filtered `session_search` reliably matches Windows sessions (including legacy un-reindexed rows) without colliding same-name repositories.
+- Clarified the Auto-Dream `globalOperations` JSON schema so models include verbatim evidence anchors while keeping private details out of topic metadata and bodies.
+
 ## [1.3.1]
 
 ### Changed

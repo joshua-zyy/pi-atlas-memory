@@ -95,9 +95,9 @@ Offline consolidation reads **finished session transcripts** and recent Git comm
 | | Manual `/memory-dream` | Background `Auto-Dream` |
 | --- | --- | --- |
 | **Default** | Always available on demand | **Off by default** (one-time opt-in prompt at 5+ Git repo sessions) |
-| **Scope** | Current project, or `--global` (with local editor redaction preview) | **Git projects only — never touches `global` or `STANDING.md`** |
-| **Sent to model** | Selected session excerpts + scope memory snapshot + recent Git summaries | Selected project session excerpts + project `MEMORY.md` & topic excerpts + recent Git summaries |
-| **Approval & writes** | Proposal table with `[session:Lline]` citations; writes only items you approve (`apply 1`) | All-or-nothing single-commit batch (`write`/`patch` only, no `delete`); skips before model call if memory repo is dirty |
+| **Scope** | Current project, or `--global` (with local editor redaction preview) | **Git projects** (plus optional sanitized `global` promotion when `promoteGlobal: true` passes the deterministic privacy gate; **never touches `STANDING.md`**) |
+| **Sent to model** | Selected session excerpts + scope memory snapshot + recent Git summaries | Selected project session excerpts + project `MEMORY.md` & topic excerpts + read-only `/memory-check` signals + recent Git summaries |
+| **Approval & writes** | Proposal table with `[session:Lline]` citations; writes only items you approve (`apply 1`) | All-or-nothing single-commit batch (`write`/`patch`/`merge`/`retire`, max 5 project ops / 2 removals; never merges/retires truncated topics); skips before model call if memory repo is dirty |
 | **Undo** | Local Git `/memory-undo` (when history is enabled) | Automatically initializes local Git history on first eligible run; reversible via `/memory-undo <sha>` |
 
 #### One-time Auto-Dream onboarding
@@ -147,6 +147,7 @@ Path: `$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`
 {
   "autoDream": {
     "enabled": true,
+    "promoteGlobal": true,
     "projects": ["D:/work/my-repo"],
     "excludeProjects": ["D:/work/private-repo"],
     "provider": "anthropic",
@@ -160,6 +161,7 @@ Path: `$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`
 }
 ```
 
+- Set `promoteGlobal: true` to allow sanitized, repo-agnostic lessons to be promoted into `global` memory behind the deterministic privacy gate (blocks secrets, local/repo paths, repo names, SHAs, anchors, and private network addresses); omit or set `false` to keep background writes strictly project-only.
 - Set `projects` to repo paths or project IDs to restrict scope, or omit it to cover all Git repos (`"*"` is rejected).
 - Omit both `provider` and `modelId` to follow the active session model, or set both together to lock a specific model without fallback.
 - Models that rely on foreground `before_provider_headers` / `before_provider_request` hooks may fail in background `streamSimple()` calls; Auto-Dream backs off safely and logs a hint to lock a direct `provider` + `modelId`.
@@ -169,6 +171,7 @@ Path: `$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`
 ### 3. Local History, Undo & Reference Checks
 
 - **`/memory-undo --list` & `/memory-undo <sha>`:** View the last 10 memory commits or reverse a specific change. Rebuilds affected `MEMORY.md` indexes without rewinding Dream cursors.
+- **`/memory-status`:** Local, read-only summary of project/global topic and pin counts, Auto-Dream config and last commit/failure state, local Git history `HEAD`, SQLite session index counts, and current checkout reference health.
 - **`/memory-check`:** Local, read-only scan of backticked file paths (`./path`) and root `npm run <name>` scripts in the **current worktree**. Reports missing references without editing notes or calling a model.
 - **`/memory-history init` (optional):** Only needed if you want local Git undo **without** enabling Auto-Dream (or in non-interactive clients via `init --confirm`). No remote is configured; deleted text remains in local `.git` history. Requires `git` on `PATH`.
 
@@ -217,7 +220,7 @@ pi-claude-memory/
 **Core guarantees:**
 1. **Markdown is the only topic store** — `MEMORY.md` is generated, and SQLite indexes sessions only.
 2. **`STANDING.md` is strictly user-authored** — never modified by model tools, background Auto-Dream, or batch recovery.
-3. **`global` memory is never auto-written in the background** — only explicit tools or interactive `/memory-dream --global` with local preview.
+3. **Strict global privacy boundary** — background `global` promotion is opt-in (`promoteGlobal: true`) and blocked by a deterministic privacy gate whenever secrets, repo identifiers, local/relative paths, SHAs, or session anchors appear.
 
 <details>
 <summary>Budgets and scope rules</summary>
@@ -236,7 +239,7 @@ pi-claude-memory/
 | Prompt injection | Short global & project indexes plus user-authored pins. | Policy-only by default; optional full memory injection; pins in both modes. |
 | Updates | Explicit topic ops with exact unique fragment `patch`. | Add, replace, or remove entries using substring matching. |
 | Offline consolidation | Model-free `--dry-run`; proposals use Pi's selected model. | Local Markdown sync; `/memory-consolidate` uses a model. |
-| Background writes | Off by default; optional project-only Auto-Dream (`write`/`patch` only) with atomic local Git undo. | Background review, correction saves, and session flushes can write memory. |
+| Background writes | Off by default; opt-in Auto-Dream (`write`/`patch`/`merge`/`retire` + privacy-gated `promoteGlobal`) with atomic local Git undo. | Background review, correction saves, and session flushes can write memory. |
 
 ## Development & Credits
 
