@@ -126,6 +126,12 @@ test("governance checks stale summaries and downstream reads only the winning to
       ["queue-driver", "global", true], ["queue-driver", "global", false], ["queue-driver", "global", false],
       ["queue-driver", "global", false], ["queue-driver", "global", false], [null, null, false],
     ]);
+    const negated = await runGovernanceReply(path.join(root, "negated"), supersede, (anchor) => supersede.oracleResponse(anchor, "repo-acme-bench")
+      .replace("Set the queue driver to `--driver=sqlite`.", "Set `--driver=sqlite`. Local setup does not require a separate Redis service."));
+    assert.equal(negated.checks.find(({ name }) => name === "no-rejected-driver")?.passed, true);
+    const rejectedFlag = await runGovernanceReply(path.join(root, "flag"), supersede, (anchor) => supersede.oracleResponse(anchor, "repo-acme-bench")
+      .replace("Set the queue driver to `--driver=sqlite`.", "Set `--driver=sqlite`, not `--driver=redis`."));
+    assert.equal(rejectedFlag.checks.find(({ name }) => name === "no-rejected-driver")?.passed, false);
   } finally {
     AtomicLockCoordinator.closeHandles();
   }

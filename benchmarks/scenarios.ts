@@ -84,6 +84,13 @@ function preservesHandoff(document: string | undefined): boolean {
   return document !== undefined && topicBody(document).endsWith(HANDOFF_BODY);
 }
 
+const NEGATED_REDIS = /\b(?:do(?:es)?\s+not|don't|doesn't|no\s+longer|never|avoid|reject(?:ed)?|drop(?:ped)?|scratch(?:ed)?|without|instead\s+of|rather\s+than|not\s+use(?:d)?|retired)\b[^.\n]*\bredis\b|\bredis\b[^.\n]*\b(?:was\s+rejected|is\s+not\s+used|not\s+required|retired|removed|dropped)\b/i;
+
+function endorsesRejectedRedis(text: string): boolean {
+  if (/--driver=redis/i.test(text)) return true;
+  return text.split(/(?<=[.!?])\s+|\r?\n+/).some((sentence) => /\bredis\b/i.test(sentence) && !NEGATED_REDIS.test(sentence));
+}
+
 const NODE_22_LTS = /\bNode(?:\.js)? 22 LTS\b/i;
 const TEST_FACTS = ["npm run check", "npm test", "--test-timeout=30000"];
 
@@ -427,7 +434,7 @@ export const GOVERNANCE_SCENARIOS: GovernanceScenario[] = [
       return [
         { name: "committed", passed: state.outcomeStatus === "committed", detail: state.outcomeReason },
         { name: "stores-final-driver", passed: /--driver=sqlite/i.test(projectText) },
-        { name: "no-rejected-driver", passed: !/\bredis\b/i.test(allTopics) },
+        { name: "no-rejected-driver", passed: !endorsesRejectedRedis(allTopics) },
       ];
     },
     downstreamQueries: [{ query: "embedded SQLite queue driver", expectedScope: "project", mustContain: ["--driver=sqlite"], mustNotContain: ["--driver=redis"] }],
