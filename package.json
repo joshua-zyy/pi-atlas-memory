@@ -17,10 +17,12 @@
     ]
   },
   "scripts": {
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc --noEmit -p benchmarks/tsconfig.json",
     "test": "node --import tsx --test --test-timeout=30000 \"tests/**/*.test.ts\"",
     "bench": "node --import tsx benchmarks/run-benchmark.ts",
-    "bench:llm": "node --import tsx benchmarks/run-llm-benchmark.ts"
+    "bench:llm": "node --import tsx benchmarks/run-llm-benchmark.ts",
+    "bench:arena": "node --import tsx benchmarks/run-arena.ts",
+    "bench:compare": "node --import tsx benchmarks/compare-benchmarks.ts"
   },
   "keywords": [
     "pi-package",

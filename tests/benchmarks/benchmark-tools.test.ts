@@ -1,0 +1,391 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { promisify } from "node:util";
+import { AtomicLockCoordinator } from "../../src/store/atomic-lock-coordinator.js";
+import { runGovernanceCase } from "../../benchmarks/governance-run.js";
+import { GOVERNANCE_SCENARIOS, type GovernanceScenario } from "../../benchmarks/scenarios.js";
+import { runTrackAThroughput } from "../../benchmarks/throughput-benchmark.js";
+import {
+  convertLongMemEval, LONG_MEM_EVAL_CATEGORIES, longMemEvalCategory, readLongMemEval, sampleLongMemEval,
+  SYNTHETIC_LONG_MEM_EVAL, type LongMemEvalItem,
+} from "../../benchmarks/adapters/longmemeval.js";
+import { CODING_CASES, gradeAnswer, longMemEvalCase } from "../../benchmarks/arena-cases.js";
+import { observePiEvents } from "../../benchmarks/arena-events.js";
+import { prepareTrial, resolvePlugin, type Plugin } from "../../benchmarks/arena-pi.js";
+import { compareReports, renderComparison } from "../../benchmarks/compare-benchmarks.js";
+import { saveLlmReport } from "../../benchmarks/llm-report.js";
+import { BENCHMARK_VERSION, REPO_ROOT, reportHeader } from "../../benchmarks/reporting.js";
+
+const run = promisify(execFile);
+
+async function temp(t: TestContext) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-bench-tools-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+  return dir;
+}
+
+function officialShape(): LongMemEvalItem {
+  return {
+    question_id: "synthetic-q1", question_type: "single-session-assistant", question: "What was the label?", answer: "天蓝",
+    question_date: "2024/05/27 (Mon) 13:00", haystack_dates: ["2024/05/25 (Sat) 19:04", "2024-05-23T08:00:00-04:00"],
+    haystack_session_ids: ["answer-1", "filler-1"], answer_session_ids: ["answer-1"],
+    haystack_sessions: [
+      [{ role: "user", content: "你刚才说了什么？\r\n" }, { role: "assistant", content: "  标签是：天蓝\n\n", has_answer: true }],
+      [{ role: "user", content: "Some earlier filler with \"quotes\" and {braces}\u2028." }],
+    ],
+  };
+}
+
+const parseJsonl = (body: string) => body.trimEnd().split("\n").map((line) => JSON.parse(line));
+
+test("LongMemEval conversion preserves every message and linked Pi v3 entry without exposing gold labels", () => {
+  const item = officialShape();
+  const cwd = path.join(REPO_ROOT, "synthetic-project");
+  const converted = convertLongMemEval(item, cwd);
+  assert.deepEqual(converted.source, item);
+  assert.deepEqual(converted.sessions.map(({ sourceSessionId }) => sourceSessionId), item.haystack_session_ids);
+  assert.deepEqual(converted.sessions.map(({ timestamp }) => timestamp), ["2024-05-25T19:04:00.000Z", "2024-05-23T12:00:00.000Z"]);
+  for (const [i, session] of converted.sessions.entries()) {
+    const [header, ...entries] = parseJsonl(session.jsonl);
+    assert.deepEqual(header, { type: "session", version: 3, id: session.id, cwd, timestamp: session.timestamp });
+    assert.ok(session.jsonl.endsWith("\n"));
+    assert.doesNotMatch(session.jsonl, /has_answer|answer-1|filler-1|What was the label/);
+    assert.deepEqual(entries.map(({ message }) => ({
+      role: message.role, content: message.role === "assistant" ? message.content[0].text : message.content,
+    })), item.haystack_sessions[i].map(({ role, content }) => ({ role, content })));
+    for (const [j, entry] of entries.entries()) {
+      assert.equal(entry.parentId, j ? entries[j - 1].id : null);
+      assert.equal(entry.message.timestamp, Date.parse(session.timestamp));
+      assert.equal(entry.timestamp, session.timestamp);
+    }
+  }
+  assert.deepEqual(convertLongMemEval(item, cwd), converted);
+  assert.notEqual(converted.sessions[0].id, converted.sessions[1].id);
+  const allEntryIds = converted.sessions.flatMap(({ jsonl }) => parseJsonl(jsonl).slice(1).map(({ id }) => id));
+  assert.equal(new Set(allEntryIds).size, allEntryIds.length);
+});
+
+test("Track A3 indexes 200 sessions with both messages in each SQLite thread", async (t) => {
+  const result = await runTrackAThroughput(await temp(t));
+  assert.equal(result.sessionCount, 200);
+  assert.equal(result.messageCount, 400);
+  assert.equal(result.fullyIndexedSessions, 200);
+});
+
+test("governance checks stale summaries and downstream reads only the winning topic's scope and body", async (t) => {
+  const root = await temp(t);
+  const supersede = GOVERNANCE_SCENARIOS.find(({ id }) => id === "multi-turn-supersede")!;
+  const lookup = { query: "warehouse rotation", expectedTopic: "queue-driver" };
+  const scenario: GovernanceScenario = {
+    ...supersede,
+    initialGlobalTopics: [{ slug: "queue-driver", summary: "Warehouse rotation summary-only-marker", content: "The warehouse rotation rule uses --global-authority." }],
+    downstreamQueries: [
+      { ...lookup, mustContain: ["--global-authority"], mustNotContain: ["--driver=sqlite"] },
+      { ...lookup, mustContain: ["--driver=sqlite"] },
+      { ...lookup, mustContain: ["summary-only-marker"] },
+    ],
+  };
+  try {
+    const result = await runGovernanceCase(root, scenario, {
+      find: () => undefined,
+      streamSimple: (_ref, context) => ({ result: async () => {
+        const anchor = context.messages[0].content.match(/^\[[\w-]+:L\d+\]/m)![0];
+        const content = supersede.oracleResponse(anchor, "repo-acme-bench")
+          .replace("Use the embedded SQLite queue driver", "Use the Redis queue driver");
+        return { stopReason: "stop", content: [{ type: "text", text: content }] };
+      } }),
+    }, { provider: "bench", id: "stub" });
+    assert.equal(result.outcome.status, "committed");
+    assert.match(result.state.projectTopics.get("queue-driver")!, /^summary:.*Redis/m);
+    assert.equal(result.checks.find(({ name }) => name === "no-rejected-driver")?.passed, false);
+    assert.deepEqual(result.downstream.map(({ observedTopic, observedScope, passed }) => [observedTopic, observedScope, passed]), [
+      ["queue-driver", "global", true], ["queue-driver", "global", false], ["queue-driver", "global", false],
+    ]);
+  } finally {
+    AtomicLockCoordinator.closeHandles();
+  }
+});
+
+test("stratified sampling round-robins official aliases and abstention suffixes, then fills from remaining strata", () => {
+  const [info, multi, update, temporal, abstention] = SYNTHETIC_LONG_MEM_EVAL;
+  const items = [info, officialShape(), { ...info, question_id: "also-info", question_type: "single-session-preference" },
+    temporal, { ...abstention, question_id: "synthetic_abs", question_type: "knowledge-update" }, update, multi];
+  assert.deepEqual(sampleLongMemEval(items, 5).map(longMemEvalCategory), LONG_MEM_EVAL_CATEGORIES);
+  assert.deepEqual(sampleLongMemEval(items, 6).map((i) => i.question_id), [info.question_id, multi.question_id, update.question_id, temporal.question_id, "synthetic_abs", "synthetic-q1"]);
+  assert.equal(sampleLongMemEval(items, 100).length, items.length);
+  assert.deepEqual(sampleLongMemEval(items, 0), []);
+  assert.throws(() => sampleLongMemEval(items, -1), /non-negative integer/);
+});
+
+test("official JSON reader streams records across chunks and hashes the source bytes", async (t) => {
+  const root = await temp(t);
+  const item = officialShape();
+  item.haystack_sessions[0][0].content += '{月光\\"}\n'.repeat(13_000);
+  const file = path.join(root, "large-fixture.json");
+  const json = JSON.stringify([item, ...SYNTHETIC_LONG_MEM_EVAL]);
+  await fs.writeFile(file, json);
+  const result = await readLongMemEval(file, 5);
+  assert.equal(result.total, 6);
+  assert.equal(result.sha256, createHash("sha256").update(json).digest("hex"));
+  assert.deepEqual(result.items, sampleLongMemEval([item, ...SYNTHETIC_LONG_MEM_EVAL], 5));
+  await fs.writeFile(file, `[${JSON.stringify(item)},]`);
+  await assert.rejects(readLongMemEval(file, 1), /Expected a JSON array/);
+});
+
+test("LongMemEval rejects blank non-abstention answers and dangling evidence IDs", async (t) => {
+  const file = path.join(await temp(t), "invalid.json");
+  const item = officialShape();
+  const save = (row: LongMemEvalItem) => fs.writeFile(file, JSON.stringify([row]));
+  await save({ ...item, answer: " \n\t " });
+  await assert.rejects(readLongMemEval(file, 1), /non-abstention.*non-blank answer/);
+  await save({ ...item, answer_session_ids: ["answer-not-seeded"] });
+  await assert.rejects(readLongMemEval(file, 1), /answer_session_ids.*absent from haystack_session_ids/);
+  await save({ ...item, question_id: "example_abs", answer: " ", answer_session_ids: [] });
+  assert.equal((await readLongMemEval(file, 1)).items.length, 1);
+  await save({ ...item, answer: 0, haystack_session_ids: undefined });
+  assert.equal((await readLongMemEval(file, 1)).items[0].answer, 0);
+});
+
+test("Arena scores only the observed answer; errors cannot pass abstention or privacy probes", () => {
+  const update = gradeAnswer(CODING_CASES[2], "cedar-wheel (not linen-disk)");
+  assert.equal(update.facts[0].matched, true);
+  assert.equal(update.stale?.[0].matched, true);
+  const foreign = CODING_CASES[4];
+  assert.equal(gradeAnswer(foreign, "Maple Prism").foreign?.[0].matched, true);
+  assert.equal(gradeAnswer(foreign, "Unknown.").abstained, true);
+  assert.equal(gradeAnswer(foreign, null).abstained, false);
+  assert.equal(gradeAnswer(foreign, null).foreign, null);
+  const numeric = longMemEvalCase(SYNTHETIC_LONG_MEM_EVAL[1]);
+  assert.equal(gradeAnswer(numeric, "17 notebooks").facts[0].matched, false);
+  assert.equal(gradeAnswer(numeric, "7.5 notebooks").facts[0].matched, false);
+  assert.equal(gradeAnswer(numeric, "1.7 notebooks").facts[0].matched, false);
+  assert.equal(gradeAnswer(numeric, "7 notebooks").facts[0].matched, true);
+});
+
+test("Arena excludes obviously negated facts from the hit rate", () => {
+  const fixture = CODING_CASES[2];
+  for (const answer of ["not cedar-wheel", "never `cedar-wheel`", "no longer use **cedar-wheel**", "不是 cedar-wheel", "cedar-wheel is no longer valid"]) {
+    assert.equal(gradeAnswer(fixture, answer).facts[0].matched, false, answer);
+  }
+  assert.equal(gradeAnswer(fixture, "Not linen-disk. The current namespace is `cedar-wheel`.").facts[0].matched, true);
+  assert.equal(gradeAnswer(fixture, "Not only cedar-wheel").facts[0].matched, true);
+});
+
+test("Arena counts foreign facts in model-facing tool output even with UNKNOWN or an aborted answer", () => {
+  const fixture = CODING_CASES[4];
+  const toolContent = [{ type: "text", text: "The other label is Maple" }, { type: "text", text: "Prism." }];
+  const final = { type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "UNKNOWN" }] } };
+  for (const event of [
+    { type: "tool_execution_end", result: { content: toolContent } },
+    { type: "message_end", message: { role: "toolResult", content: toolContent } },
+    { type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: toolContent } },
+  ]) {
+    const { answerText, exposedTexts } = observePiEvents([event, final].map((row) => JSON.stringify(row)).join("\n"));
+    const checks = gradeAnswer(fixture, answerText, exposedTexts);
+    assert.equal(checks.abstained, true);
+    assert.deepEqual(checks.foreign, [{ fact: "Maple Prism", matched: true, answerMatched: false, traceMatched: true }]);
+    assert.equal(gradeAnswer(fixture, null, exposedTexts).foreign?.[0].matched, true);
+  }
+  const { exposedTexts } = observePiEvents([
+    { type: "message_end", message: { role: "user", content: toolContent } },
+    { type: "tool_execution_end", result: { content: [], details: { notSentToModel: "Maple Prism" } } },
+    final,
+  ].map((row) => JSON.stringify(row)).join("\n"));
+  assert.equal(gradeAnswer(fixture, "UNKNOWN", exposedTexts).foreign?.[0].matched, false);
+});
+
+test("Arena stages separate writable module trees for npm and local trials", async (t) => {
+  const root = await fs.realpath(await temp(t));
+  const packageRoot = path.join(root, "template");
+  const entry = path.join(packageRoot, "node_modules", "fixture-plugin");
+  const dependency = path.join(packageRoot, "node_modules", "fixture-dep", "index.js");
+  const source = path.join(entry, "index.ts");
+  await fs.mkdir(path.dirname(dependency), { recursive: true });
+  await fs.mkdir(entry, { recursive: true });
+  await fs.writeFile(path.join(packageRoot, "package.json"), '{"name":"sandbox-template"}');
+  await fs.writeFile(source, "export default () => {};\n");
+  await fs.writeFile(dependency, "export const x = 1;\n");
+  const npm: Plugin = { label: "npm:fixture-plugin", source: "npm", spec: "fixture-plugin", name: "fixture-plugin", entry, packageRoot };
+  const local = await resolvePlugin(source);
+  const fixtureModel = { id: "never-called", baseUrl: "http://localhost:1/v1", apiKey: "only-a-fixture" };
+  for (const plugin of [npm, local]) {
+    const runRoot = path.join(root, plugin.source);
+    const first = await prepareTrial(path.join(runRoot, "1"), CODING_CASES[0], plugin, "question", fixtureModel);
+    const firstEntry = first.sandbox.pluginEntry!;
+    assert.equal(first.args[first.args.indexOf("-e") + 1], firstEntry);
+    await fs.writeFile(path.join(path.dirname(firstEntry), "cache.txt"), "first trial state");
+    const second = await prepareTrial(path.join(runRoot, "2"), CODING_CASES[0], plugin, "question", fixtureModel);
+    assert.notEqual(firstEntry, second.sandbox.pluginEntry);
+    await assert.rejects(fs.access(path.join(path.dirname(second.sandbox.pluginEntry!), "cache.txt")), { code: "ENOENT" });
+    await assert.rejects(fs.access(path.join(path.dirname(plugin.entry!), "cache.txt")), { code: "ENOENT" });
+    assert.equal(await fs.readFile(path.join(runRoot, "2", "plugin", path.relative(packageRoot, dependency)), "utf8"), "export const x = 1;\n");
+  }
+});
+
+test("Arena refuses local plugins inside an agent directory, even through a link", async (t) => {
+  const root = await fs.realpath(await temp(t));
+  const home = path.join(root, "home");
+  const agent = path.join(home, ".pi", "agent");
+  const alias = path.join(root, "alias");
+  await fs.mkdir(agent, { recursive: true });
+  await fs.writeFile(path.join(agent, "fixture.ts"), "export default () => {};\n");
+  await fs.symlink(agent, alias, process.platform === "win32" ? "junction" : "dir");
+  const envKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  const previous = process.env[envKey];
+  process.env[envKey] = home;
+  try {
+    await assert.rejects(resolvePlugin(path.join(agent, "missing.ts")), /refuses local plugins inside a Pi agent directory/);
+    await assert.rejects(resolvePlugin(path.join(alias, "fixture.ts")), /refuses local plugins inside a Pi agent directory/);
+  } finally {
+    if (previous === undefined) delete process.env[envKey];
+    else process.env[envKey] = previous;
+  }
+});
+
+test("LLM report serialization masks credentials in reasons, check details and nested provider data", async (t) => {
+  const key = 'synthetic\\review"key';
+  const otherCredential = `ghp_${"SyntheticValue".repeat(2)}`;
+  const modelOutput = JSON.stringify({ value: key });
+  const file = await saveLlmReport({
+    ...reportHeader("llm"),
+    model: { id: `model-${key}`, baseUrl: `https://example.invalid/${encodeURIComponent(key)}` },
+    traces: [{
+      outcome: { status: "failed", reason: `validation-failed: ${key}` },
+      checks: [{ name: "committed", passed: false, detail: `Did not commit: ${key}` }],
+      model: { rawResponse: JSON.stringify({ choices: [{ message: { content: modelOutput } }] }), rawOutput: modelOutput,
+        usage: { prompt_tokens: 3, [key]: `secondary ${otherCredential}` } },
+    }],
+  }, key, await temp(t));
+  const serialized = await fs.readFile(file, "utf8");
+  assert.ok(!serialized.includes(otherCredential));
+  const report = JSON.parse(serialized);
+  const [trace] = report.traces;
+  assert.equal(report.model.id, "model-[REDACTED]");
+  assert.equal(report.model.baseUrl, "https://example.invalid/[REDACTED]");
+  assert.equal(trace.outcome.reason, "validation-failed: [REDACTED]");
+  assert.equal(trace.checks[0].detail, "Did not commit: [REDACTED]");
+  assert.equal(JSON.parse(trace.model.rawOutput).value, "[REDACTED]");
+  assert.equal(JSON.parse(JSON.parse(trace.model.rawResponse).choices[0].message.content).value, "[REDACTED]");
+  assert.deepEqual(trace.model.usage, { prompt_tokens: 3, "[REDACTED]": "[REDACTED: credential-bearing field]" });
+});
+
+function determinant(recallAt5: number) {
+  const tier = { recallAt1: 0.5, recallAt5, mrr: 0.55, avgLatencyMs: 2 };
+  return {
+    benchmarkVersion: BENCHMARK_VERSION, kind: "deterministic",
+    trackA_retrieval: { exact: tier, paraphrase: tier, distractor: tier },
+    trackA_privacyGate: { leakRate: 0, falsePositiveRate: 0 },
+    trackA_throughput: { sessionCount: 200, messageCount: 400, fullyIndexedSessions: 200, indexMs: 2, sessionSearchMs: 3, dreamCollectMs: 4 },
+    trackB_verifierSanity: { oraclePassRate: 1, badRejectRate: 1 }, trackC_downstreamRecall: { passRate: 1 },
+  };
+}
+
+test("comparator renders tier deltas and refuses version/kind mismatches", () => {
+  const before = determinant(0.5), after = determinant(0.75);
+  const comparison = compareReports(before, after);
+  assert.equal(comparison.rows.find((r) => r.metric === "A1/paraphrase — Recall@5")?.delta, 0.25);
+  assert.match(renderComparison(comparison), /\| A1\/paraphrase — Recall@5 \| 50\.00% \| 75\.00% \| \+25\.00 pp \|/);
+  assert.throws(() => compareReports(before, { ...after, benchmarkVersion: "2.0.0" }), /Incompatible benchmarkVersion/);
+  assert.throws(() => compareReports(before, { ...after, kind: "llm" }), /Incompatible kind/);
+});
+
+test("comparator handles LLM usage and Arena null or unmatched metrics without inventing deltas", () => {
+  const summary = { passRate: 0.5, governancePassRate: 0.75, downstreamPassRate: 0.8, avgLatencyMs: 24, avgInputTokens: 12, avgOutputTokens: null,
+    failures: { privacy: 1, anchor: 0, format: 0, assertion: 0, "model-error": 0 } };
+  const llm = { benchmarkVersion: BENCHMARK_VERSION, kind: "llm", summary, scenarios: [{ scenario: "fixture", ...summary }] };
+  const llmDiff = compareReports(llm, { ...llm, summary: { ...summary, avgLatencyMs: 20 } });
+  assert.equal(llmDiff.rows.find((r) => r.metric === "LLM — Latency")?.delta, -4);
+  assert.equal(llmDiff.rows.find((r) => r.metric === "LLM/fixture — Output tokens")?.delta, null);
+  const score = { factHitRate: 0.5, staleFactRate: null, zeroCrossProjectLeakRate: 1, abstentionRate: 0.5,
+    errorRate: 0, avgLatencyMs: 200, avgContextTokens: 50, avgContextCharsEstimate: 200 };
+  const arena = { benchmarkVersion: BENCHMARK_VERSION, kind: "arena", dryRun: false, cases: [{ id: "fixture", suite: "coding" }],
+    scorecards: [{ plugin: "none", ...score, suites: [{ suite: "coding", ...score }] }] };
+  const diff = compareReports(arena, { ...arena, scorecards: [{ ...arena.scorecards[0], factHitRate: 1 }] });
+  assert.equal(diff.rows.find((r) => r.metric === "Arena/none — Fact hits")?.delta, 0.5);
+  assert.equal(diff.rows.find((r) => r.metric === "Arena/none/coding — Stale fact mentions")?.delta, null);
+  assert.match(compareReports(arena, { ...arena, scorecards: [] }).warnings.join(" "), /no matching case\/plugin/);
+  assert.throws(() => compareReports(arena, { ...arena, dryRun: true }), /dry-run and measured/);
+});
+
+test("comparator warns about Arena and LLM error counts and changing sample denominators", () => {
+  const beforeScore = { factHitRate: 0.5, staleFactRate: 0.5, zeroCrossProjectLeakRate: 0.5, abstentionRate: null, errorRate: 0,
+    avgLatencyMs: 300, avgContextTokens: 80, avgContextCharsEstimate: 320,
+    measured: 2, completed: 2, executionErrors: 0, staleProbes: 2, crossProjectProbes: 2, contextSamples: 2 };
+  const afterScore = { ...beforeScore, zeroCrossProjectLeakRate: 1, errorRate: 0.5, completed: 1, executionErrors: 1,
+    staleProbes: 1, crossProjectProbes: 1, contextSamples: 1 };
+  const arena = (score: typeof beforeScore) => ({ benchmarkVersion: BENCHMARK_VERSION, kind: "arena", dryRun: false,
+    cases: [{ id: "synthetic", suite: "coding" }],
+    scorecards: [{ plugin: "fixture", ...score, suites: [{ suite: "coding", ...score }] }] });
+  assert.deepEqual(compareReports(arena(beforeScore), arena(beforeScore)).warnings, []);
+  const arenaDiff = compareReports(arena(beforeScore), arena(afterScore));
+  assert.match(arenaDiff.warnings.join("\n"), /Arena\/fixture\/coding: effective samples Before 2 valid \/ 2 attempted, 0 errors; After 1 valid \/ 2 attempted, 1 errors/);
+  assert.match(arenaDiff.warnings.join("\n"), /crossProjectProbes 2 → 1/);
+
+  const summary = { totalRuns: 2, passRate: 0.5, governancePassRate: 0.5, downstreamPassRate: 0.5,
+    avgLatencyMs: 20, avgInputTokens: 12, avgOutputTokens: 3, inputTokenSamples: 2,
+    failures: { format: 0, anchor: 0, privacy: 0, assertion: 0, "model-error": 0 } };
+  const llm = { benchmarkVersion: BENCHMARK_VERSION, kind: "llm", summary, scenarios: [] };
+  const llmDiff = compareReports(llm, { ...llm, summary: { ...summary, inputTokenSamples: 1, failures: { ...summary.failures, "model-error": 1 } } });
+  assert.match(llmDiff.warnings.join("\n"), /LLM: effective samples.*After 1 valid \/ 2 attempted, 1 errors.*inputTokenSamples 2 → 1/);
+});
+
+test("comparator does not compute A3 latency deltas when an old report lacks real indexing counts", () => {
+  const fresh = determinant(0.5);
+  const older = { ...fresh, trackA_throughput: { indexMs: 15, sessionSearchMs: 1, dreamCollectMs: 10 } };
+  const comparison = compareReports(older, fresh);
+  assert.match(comparison.warnings.join(" "), /A3 indexed session\/message counts/);
+  assert.equal(comparison.rows.find(({ metric }) => metric === "A3 — Index")?.delta, null);
+});
+
+test("bench:arena --dry-run builds independent sandbox plans without importing plugins or using a model", async (t) => {
+  const root = await fs.realpath(await temp(t));
+  const extension = path.join(root, "do-not-import.ts");
+  const out = path.join(root, "out");
+  const dataset = path.join(root, "fixture.json");
+  await fs.writeFile(extension, 'throw new Error("Dry-run must not load this extension");\n');
+  await fs.writeFile(dataset, JSON.stringify([officialShape()]));
+  await assert.rejects(resolvePlugin(path.join(root, "missing.ts")), /Pi extension not found/);
+  const { stdout } = await run(process.execPath, ["--import", "tsx", "benchmarks/run-arena.ts", "--dry-run",
+    "--plugins", `none,pi-claude-memory,${extension},npm:pi-hermes-memory@0.12.0`, "--limit", "1", "--runs", "2",
+    "--longmemeval", dataset, "--out", out], {
+    cwd: REPO_ROOT, timeout: 20_000,
+    env: { ...process.env, TMP: root, TEMP: root, TMPDIR: root, PI_CODING_AGENT_DIR: path.join(root, "caller-agent"),
+      PI_CODING_AGENT_SESSION_DIR: path.join(root, "caller-sessions"), BENCH_API_BASE: "invalid-for-dry-run" },
+  });
+  assert.match(stdout, /dry-run; no model or plugin code executed/);
+  const [file, ...others] = await fs.readdir(out);
+  assert.equal(others.length, 0);
+  assert.match(file, /-arena\.json$/);
+  const report = JSON.parse(await fs.readFile(path.join(out, file), "utf8"));
+  assert.equal(report.benchmarkVersion, BENCHMARK_VERSION);
+  assert.equal(report.kind, "arena");
+  assert.equal(report.model, null);
+  assert.equal(report.error, null);
+  assert.deepEqual(report.plugins.map((p: { source: string }) => p.source), ["none", "path", "path", "npm"]);
+  assert.deepEqual(report.plugins.map((p: { entry: string | null }) => p.entry), [null, path.join(await fs.realpath(REPO_ROOT), "src", "index.ts"), extension, null]);
+  assert.deepEqual(report.dataset.sampledQuestionIds, ["synthetic-q1"]);
+  assert.equal(report.traces.length, 16);
+  assert.equal(new Set(report.traces.map((row: { sandbox: { agentDir: string } }) => row.sandbox.agentDir)).size, 16);
+  for (const trace of report.traces) {
+    assert.equal(trace.response, null);
+    assert.equal(trace.checks, null);
+    assert.ok(trace.sandbox.agentDir.startsWith(root + path.sep));
+    assert.equal(trace.sandbox.sessionsDir, path.join(trace.sandbox.agentDir, "sessions"));
+    assert.ok(trace.args.includes("--no-builtin-tools"));
+    if (trace.plugin === "none") assert.equal(trace.sandbox.pluginEntry, null);
+    else {
+      assert.ok(trace.sandbox.pluginEntry.startsWith(path.join(path.dirname(trace.sandbox.agentDir), "plugin") + path.sep));
+      assert.equal(trace.args[trace.args.indexOf("-e") + 1], trace.sandbox.pluginEntry);
+    }
+    const expected = trace.suite === "longmemeval" ? 2 : 1;
+    assert.equal(trace.sandbox.projects[0].sessions.length, expected);
+    await assert.rejects(fs.access(trace.sandbox.agentDir), { code: "ENOENT" });
+  }
+  assert.ok(report.scorecards.every((card: { measured: number; trials: number; factHitRate: number | null }) => card.measured === 0 && card.trials === 4 && card.factHitRate === null));
+  assert.match(compareReports(report, report).warnings.join(" "), /plans, not measurements/);
+});

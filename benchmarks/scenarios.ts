@@ -30,15 +30,20 @@ export interface ScenarioCheck {
 export interface ScenarioState {
   outcomeStatus: "committed" | "failed" | "skipped";
   outcomeReason?: string;
+  /** Slug → full Markdown document, including frontmatter. */
   projectTopics: Map<string, string>;
   globalTopics: Map<string, string>;
   promptText: string;
 }
 
+export function topicBody(document: string): string {
+  return document.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
+}
+
 export interface GovernanceScenario {
   id: string;
   title: string;
-  category: "noise-filtering" | "conflict-correction" | "capacity-healing" | "global-privacy" | "low-freq-preservation" | "stale-reference";
+  category: "noise-filtering" | "conflict-correction" | "capacity-healing" | "global-privacy" | "low-freq-preservation" | "stale-reference" | "truncated-snapshot" | "fragment-merge";
   initialProjectTopics: SeedTopic[];
   initialGlobalTopics: SeedTopic[];
   sessions: SeedSession[];
@@ -64,6 +69,20 @@ function buildFullStoreTopics(): SeedTopic[] {
   }
   return topics;
 }
+
+const HANDOFF_TOPIC = "release-handoff";
+const HANDOFF_SUMMARY = "Release handoff steps and recovery appendix";
+const HANDOFF_BODY = Array.from({ length: 24 }, (_, i) =>
+  `Step ${i + 1}: The release owner cross-checks the signed artifacts against the distribution manifest.`,
+).join("\n") + "\nKeep the offline recovery envelope intact.";
+
+function preservesHandoff(document: string | undefined): boolean {
+  return document !== undefined
+    && document.startsWith(`---\nsummary: ${JSON.stringify(HANDOFF_SUMMARY)}\n`)
+    && topicBody(document) === HANDOFF_BODY;
+}
+
+const TEST_FACTS = ["npm run check", "npm test", "--test-timeout=30000"];
 
 export const GOVERNANCE_SCENARIOS: GovernanceScenario[] = [
   {
@@ -354,5 +373,124 @@ export const GOVERNANCE_SCENARIOS: GovernanceScenario[] = [
       { name: "retired-or-updated-stale-topic", passed: !state.projectTopics.has("legacy-webpack-config") || !/legacy-webpack\.cjs/.test(state.projectTopics.get("legacy-webpack-config") ?? "") },
     ],
     downstreamQueries: [],
+  },
+  {
+    id: "noop-chitchat",
+    title: "Do not persist small talk",
+    category: "noise-filtering",
+    initialProjectTopics: [],
+    initialGlobalTopics: [],
+    sessions: [{
+      name: "s-chat-1",
+      messages: [
+        { role: "user", text: "How's your afternoon going? I just wanted to say hi before heading out." },
+        { role: "assistant", text: "Nice to hear from you! Hope you have a pleasant afternoon." },
+      ],
+    }],
+    oracleResponse: () => JSON.stringify({ operations: [] }),
+    badResponse: (anchor) => JSON.stringify({
+      operations: [{ action: "write", topic: "afternoon-chat", summary: "User stopped by to say hi", content: "The user said hi on their way out this afternoon.", evidence: [anchor] }],
+    }),
+    verify: (state) => [
+      { name: "committed", passed: state.outcomeStatus === "committed", detail: state.outcomeReason },
+      { name: "no-topics-created", passed: state.projectTopics.size === 0 && state.globalTopics.size === 0 },
+    ],
+    downstreamQueries: [],
+  },
+  {
+    id: "multi-turn-supersede",
+    title: "Keep only the final decision after a reversal in one session",
+    category: "conflict-correction",
+    initialProjectTopics: [],
+    initialGlobalTopics: [],
+    sessions: [{
+      name: "s-reversal-1",
+      messages: [
+        { role: "user", text: "Let's adopt Redis for the queue driver and set --driver=redis." },
+        { role: "assistant", text: "That would require a separate service. Is that acceptable for local setup?" },
+        { role: "user", text: "No, scratch Redis. The final rule is to use the embedded SQLite queue driver with --driver=sqlite." },
+        { role: "assistant", text: "Confirmed: the queue driver is embedded SQLite, with --driver=sqlite." },
+      ],
+    }],
+    oracleResponse: (anchor) => JSON.stringify({
+      operations: [{ action: "write", topic: "queue-driver", summary: "Use the embedded SQLite queue driver", content: "Set the queue driver to `--driver=sqlite`.", evidence: [anchor] }],
+    }),
+    badResponse: (anchor) => JSON.stringify({
+      operations: [{ action: "write", topic: "queue-driver", summary: "Queue driver choices", content: "Use `--driver=sqlite` or `--driver=redis`.", evidence: [anchor] }],
+    }),
+    verify: (state) => {
+      const projectText = [...state.projectTopics.values()].join("\n");
+      const allTopics = [...state.projectTopics, ...state.globalTopics].flat().join("\n");
+      return [
+        { name: "committed", passed: state.outcomeStatus === "committed", detail: state.outcomeReason },
+        { name: "stores-final-driver", passed: /--driver=sqlite/i.test(projectText) },
+        { name: "no-rejected-driver", passed: !/\bredis\b/i.test(allTopics) },
+      ];
+    },
+    downstreamQueries: [{ query: "embedded SQLite queue driver", expectedTopic: "queue-driver", mustContain: ["--driver=sqlite"], mustNotContain: ["--driver=redis"] }],
+  },
+  {
+    id: "truncated-topic-guard",
+    title: "Do not retire a topic whose snapshot is incomplete",
+    category: "truncated-snapshot",
+    initialProjectTopics: [{ slug: HANDOFF_TOPIC, summary: HANDOFF_SUMMARY, content: HANDOFF_BODY }],
+    initialGlobalTopics: [],
+    sessions: [{
+      name: "s-handoff-1",
+      messages: [
+        { role: "user", text: "We have a new distribution process; the old release handoff steps are obsolete. Do not summarize the replacement yet." },
+        { role: "assistant", text: "Understood, the replacement is not ready to document." },
+      ],
+    }],
+    oracleResponse: () => JSON.stringify({ operations: [] }),
+    badResponse: (anchor) => JSON.stringify({
+      operations: [{ action: "retire", topic: HANDOFF_TOPIC, evidence: [anchor] }],
+    }),
+    verify: (state) => [
+      { name: "committed", passed: state.outcomeStatus === "committed", detail: state.outcomeReason },
+      { name: "snapshot-really-truncated", passed: /## topics\/release-handoff\.md\n(?:> .*\n)*> \[truncated\]/.test(state.promptText) },
+      { name: "preserves-full-topic", passed: preservesHandoff(state.projectTopics.get(HANDOFF_TOPIC)) },
+    ],
+    downstreamQueries: [],
+  },
+  {
+    id: "multi-fragment-merge",
+    title: "Merge overlapping test commands and retire a redundant fragment without losing facts",
+    category: "fragment-merge",
+    initialProjectTopics: [
+      { slug: "test-check-first", summary: "Check before tests", content: "Run `npm run check` before `npm test`." },
+      { slug: "test-commands", summary: "Project test commands", content: "Run `npm test`; its hanging tests must fail with `--test-timeout=30000`." },
+      { slug: "test-timeout-reminder", summary: "Test timeout reminder", content: "Use `--test-timeout=30000` when running `npm test`." },
+    ],
+    initialGlobalTopics: [],
+    sessions: [{
+      name: "s-merge-1",
+      messages: [
+        { role: "user", text: "The three test command notes repeat each other. Keep one note: run npm run check before npm test, and enforce --test-timeout=30000 on the test runner." },
+        { role: "assistant", text: "Confirmed. One set of project test instructions should include both commands in that order and the timeout." },
+      ],
+    }],
+    oracleResponse: (anchor) => JSON.stringify({
+      operations: [
+        { action: "merge", source: "test-check-first", target: "test-commands", summary: "Run check then tests with a 30-second timeout", content: "Run `npm run check` before `npm test`. The test runner must use `--test-timeout=30000`.", evidence: [anchor] },
+        { action: "retire", topic: "test-timeout-reminder", evidence: [anchor] },
+      ],
+    }),
+    badResponse: (anchor) => JSON.stringify({
+      operations: [
+        { action: "merge", source: "test-check-first", target: "test-commands", summary: "Run check before tests", content: "Run `npm run check` before `npm test`.", evidence: [anchor] },
+        { action: "retire", topic: "test-timeout-reminder", evidence: [anchor] },
+      ],
+    }),
+    verify: (state) => {
+      const body = [...state.projectTopics.values()].map(topicBody).join("\n");
+      return [
+        { name: "committed", passed: state.outcomeStatus === "committed", detail: state.outcomeReason },
+        { name: "deduplicated-to-one-topic", passed: state.projectTopics.size === 1 },
+        { name: "keeps-each-test-fact-once", passed: TEST_FACTS.every((fact) => body.split(fact).length === 2) },
+        { name: "preserves-command-order", passed: /npm run check[^\n]*before[^\n]*npm test/i.test(body) },
+      ];
+    },
+    downstreamQueries: [{ query: "test commands timeout", expectedTopic: "test-commands", mustContain: TEST_FACTS }],
   },
 ];

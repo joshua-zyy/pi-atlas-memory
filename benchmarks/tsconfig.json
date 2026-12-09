@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "rootDir": ".." },
+  "include": ["**/*.ts", "../tests/benchmarks/**/*.test.ts"],
+  "exclude": ["results"]
+}

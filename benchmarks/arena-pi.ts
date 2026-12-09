@@ -1,0 +1,243 @@
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { constants as fsConstants, cpSync, lstatSync, mkdirSync, readdirSync, readlinkSync } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+import { convertLongMemEval } from "./adapters/longmemeval.js";
+import type { ArenaCase } from "./arena-cases.js";
+import { observePiEvents } from "./arena-events.js";
+import { redactKey, type BenchModel } from "./model-settings.js";
+import { REPO_ROOT, RESULTS_DIR, writeJson } from "./reporting.js";
+
+export type Plugin =
+  | { label: string; source: "none"; entry: null }
+  | { label: string; source: "path"; entry: string; packageRoot: string }
+  | { label: string; source: "npm"; spec: string; name: string; entry: string | null; packageRoot?: string; version?: string };
+
+const EXTENSION = /\.(?:ts|js|mts|mjs|cts|cjs)$/i;
+const NPM_SPEC = /^((?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9][a-z0-9_.-]*)(?:@[a-zA-Z0-9.^~*<>=|+_-]+)?$/;
+const PROVIDER = "bench-endpoint";
+
+function inside(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function resolveLocal(file: string): string {
+  return path.resolve(/^~[/\\]/.test(file) ? path.join(os.homedir(), file.slice(2)) : file);
+}
+
+function agentDirectories(): string[] {
+  const inherited = process.env.PI_CODING_AGENT_DIR?.trim();
+  return [path.join(os.homedir(), ".pi", "agent"), ...(inherited ? [resolveLocal(inherited)] : [])];
+}
+
+function refuseAgentPlugin(file: string): void {
+  if (agentDirectories().some((dir) => inside(dir, file))) throw new Error("Arena refuses local plugins inside a Pi agent directory. Use a separate package checkout.");
+}
+
+function notFound(err: NodeJS.ErrnoException): undefined {
+  if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
+}
+
+async function localPackageRoot(entry: string): Promise<string> {
+  const containing = path.dirname(entry);
+  for (let dir = containing; ; dir = path.dirname(dir)) {
+    if ((await fs.lstat(path.join(dir, "package.json")).catch(notFound))?.isFile()) return dir;
+    if (dir === RESULTS_DIR || dir === path.dirname(dir) || await fs.lstat(path.join(dir, ".git")).catch(notFound)) return containing;
+  }
+}
+
+export async function resolvePlugin(label: string): Promise<Plugin> {
+  if (label === "none") return { label, source: "none", entry: null };
+  if (!label.startsWith("npm:")) {
+    const candidate = label === "pi-claude-memory" ? path.join(REPO_ROOT, "src", "index.ts") : resolveLocal(label);
+    refuseAgentPlugin(candidate);
+    const entry = await fs.realpath(candidate).catch(notFound);
+    if (entry) {
+      refuseAgentPlugin(entry);
+      const stat = await fs.stat(entry);
+      if (!stat.isDirectory() && !(stat.isFile() && EXTENSION.test(entry))) throw new Error(`Not a Pi extension file or package directory: ${candidate}`);
+      return { label, source: "path", entry, packageRoot: stat.isDirectory() ? entry : await localPackageRoot(entry) };
+    }
+    if (label === "pi-claude-memory" || label.startsWith(".") || label.startsWith("~") || path.isAbsolute(label) || EXTENSION.test(label)) {
+      throw new Error(`Pi extension not found: ${candidate}`);
+    }
+  }
+  const spec = label.replace(/^npm:/, "");
+  const match = NPM_SPEC.exec(spec);
+  if (!match) throw new Error(`Invalid plugin source: ${label} (use none, a local extension path, or npm:<name>[@version]).`);
+  return { label, source: "npm", spec, name: match[1], entry: null };
+}
+
+export async function piExecutable() {
+  const main = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+  const dir = path.resolve(path.dirname(main), "..");
+  const { bin, version } = JSON.parse(await fs.readFile(path.join(dir, "package.json"), "utf8")) as { bin: { pi: string }; version: string };
+  const cli = path.join(dir, bin.pi);
+  await fs.access(cli);
+  return { cli, version };
+}
+
+async function isolatedEnv(root: string, agentDir: string, sessionsDir: string): Promise<NodeJS.ProcessEnv> {
+  const home = path.join(root, "home");
+  const temp = path.join(root, "tmp");
+  const appData = path.join(home, "appdata");
+  await Promise.all([home, temp, appData, agentDir, sessionsDir].map((dir) => fs.mkdir(dir, { recursive: true })));
+  return {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|SYSTEMDRIVE)$/i.test(key))),
+    HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: appData,
+    XDG_CONFIG_HOME: home, XDG_DATA_HOME: home, XDG_STATE_HOME: home, XDG_CACHE_HOME: home,
+    TEMP: temp, TMP: temp, TMPDIR: temp,
+    PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: sessionsDir, PI_OFFLINE: "1",
+    GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", NO_COLOR: "1",
+    npm_config_userconfig: path.join(home, ".npmrc"), npm_config_cache: path.join(home, "npm-cache"),
+    npm_config_update_notifier: "false",
+  };
+}
+
+function execute(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout: number) {
+  const start = performance.now();
+  return new Promise<{ stdout: string; stderr: string; error: string | null; elapsedMs: number }>((resolve) => {
+    const child = execFile(file, args, { cwd, env, timeout, killSignal: "SIGKILL", maxBuffer: 32 * 1024 * 1024, windowsHide: true },
+      (error, stdout, stderr) => resolve({
+        stdout, stderr, error: error ? String(error.signal ?? error.code ?? error.message) : null,
+        elapsedMs: performance.now() - start,
+      }));
+    child.stdin?.end(); // Pi reads piped input to EOF before processing command-line prompts.
+  });
+}
+
+/** Prepare a template once; Pi never executes the template itself. */
+export async function installPluginTemplate(plugin: Plugin, dir: string): Promise<Plugin> {
+  if (plugin.source !== "npm") return plugin;
+  const npm = process.env.npm_execpath;
+  if (!npm) throw new Error("Run npm-sourced plugins through npm run bench:arena.");
+  const root = path.join(dir, "package");
+  await writeJson(path.join(root, "package.json"), { name: "arena-plugin", private: true });
+  const env = await isolatedEnv(dir, path.join(dir, "agent"), path.join(dir, "sessions"));
+  const res = await execute(process.execPath, [npm, "install", "--prefix", root, "--legacy-peer-deps", "--no-audit", "--no-fund", plugin.spec], root, env, 180_000);
+  if (res.error) throw new Error(`Installing ${plugin.label} failed (${res.error}): ${res.stderr.trim()}`);
+  const entry = path.join(root, "node_modules", plugin.name);
+  const { version } = JSON.parse(await fs.readFile(path.join(entry, "package.json"), "utf8")) as { version: string };
+  return { ...plugin, entry, packageRoot: root, version };
+}
+
+function copyPluginTree(source: string, target: string, keep: (file: string) => boolean): void {
+  const filter = (file: string) => {
+    if (!keep(file)) return false;
+    if (lstatSync(file).isSymbolicLink()) {
+      const link = readlinkSync(file);
+      if (path.isAbsolute(link) || !inside(source, path.resolve(path.dirname(file), link))) {
+        throw new Error(`Arena cannot copy a plugin link outside its package: ${file}`);
+      }
+    }
+    return true;
+  };
+  const copyTree = (file: string, destination: string): void => {
+    if (!keep(file)) return;
+    if (inside(file, target)) {
+      // TMP may be inside the source checkout. Copy siblings, never the active sandbox.
+      mkdirSync(destination, { recursive: true });
+      for (const name of readdirSync(file)) copyTree(path.join(file, name), path.join(destination, name));
+    } else cpSync(file, destination, { recursive: true, verbatimSymlinks: true, mode: fsConstants.COPYFILE_FICLONE, filter });
+  };
+  copyTree(source, target);
+}
+
+async function stageTrialPlugin(root: string, plugin: Plugin, copy: boolean): Promise<string | null> {
+  if (plugin.source === "none") return null;
+  const target = path.join(root, "plugin");
+  if (plugin.source === "npm" && !plugin.entry) {
+    if (copy) throw new Error(`No installed template for ${plugin.label}.`);
+    return path.join(target, "node_modules", plugin.name);
+  }
+  const source = plugin.packageRoot!;
+  const entry = plugin.entry!;
+  const stagedEntry = path.join(target, path.relative(source, entry));
+  if (!copy) return stagedEntry;
+
+  const runRoot = path.dirname(root);
+  const excluded = [...agentDirectories(), inside(runRoot, entry) ? root : runRoot];
+  if (!inside(RESULTS_DIR, entry)) excluded.push(RESULTS_DIR);
+  const keep = (file: string) => !excluded.some((dir) => inside(dir, file))
+    && !/^(?:\.git|\.pi|\.npmrc|\.env(?:\..*)?)$/i.test(path.basename(file));
+  copyPluginTree(source, target, keep);
+  await fs.access(stagedEntry);
+  return stagedEntry;
+}
+
+function projectSessions(sessionsDir: string, cwd: string): string {
+  return path.join(sessionsDir, `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+}
+
+export async function prepareTrial(root: string, fixture: ArenaCase, plugin: Plugin, prompt: string, model: BenchModel | null) {
+  const cwd = path.join(root, "project-current");
+  const agentDir = path.join(root, "agent");
+  const sessionsDir = path.join(agentDir, "sessions");
+  const env = await isolatedEnv(root, agentDir, sessionsDir);
+  const projectSessionDir = projectSessions(sessionsDir, cwd);
+  await writeJson(path.join(agentDir, "settings.json"), { compaction: { enabled: false }, retry: { enabled: false } });
+  const modelId = model?.id ?? "offline-plan";
+  await writeJson(path.join(agentDir, "models.json"), { providers: {
+    [PROVIDER]: {
+      api: "openai-completions", baseUrl: model?.baseUrl ?? "http://127.0.0.1:1/v1", apiKey: "$BENCH_API_KEY",
+      models: [{ id: modelId, name: modelId, contextWindow: 128_000, maxTokens: 4096, samplingParams: { temperature: 0 } }],
+    },
+  } });
+  if (model) env.BENCH_API_KEY = model.apiKey;
+  const projects = [];
+  for (const { project, item } of fixture.histories) {
+    const projectCwd = path.join(root, `project-${project}`);
+    const dir = projectSessions(sessionsDir, projectCwd);
+    await fs.mkdir(projectCwd);
+    execFileSync("git", ["init", "--quiet", "--template="], { cwd: projectCwd, env, windowsHide: true, timeout: 5000 });
+    await fs.mkdir(dir);
+    const { sessions } = convertLongMemEval(item, projectCwd);
+    const seeded = [];
+    for (const { jsonl, ...session } of sessions) {
+      const file = path.join(dir, `${session.timestamp.replaceAll(":", "-")}_${session.id}.jsonl`);
+      const ms = Date.parse(session.timestamp);
+      await fs.writeFile(file, jsonl, { flag: "wx" });
+      await fs.utimes(file, ms / 1000, ms / 1000);
+      if (!model && await fs.readFile(file, "utf8") !== jsonl) throw new Error(`Incorrect JSONL write: ${file}`);
+      seeded.push({ ...session, file: path.relative(root, file), sha256: createHash("sha256").update(jsonl).digest("hex") });
+    }
+    projects.push({ scope: project, cwd: projectCwd, sessions: seeded });
+  }
+  const pluginEntry = await stageTrialPlugin(root, plugin, model !== null);
+  const args = ["--mode", "json", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes",
+    "--no-mcp", "--no-approve", "--no-builtin-tools", "--agent-dir", agentDir, "--session-dir", projectSessionDir,
+    "--thinking", "off", "--provider", PROVIDER, "--model", modelId,
+    ...(pluginEntry ? ["-e", pluginEntry] : []), "--", prompt];
+  return { cwd, env, args, sandbox: { agentDir, sessionsDir, projectSessionDir, home: env.HOME, pluginEntry, projects } };
+}
+
+type Trial = Awaited<ReturnType<typeof prepareTrial>>;
+
+export async function runPiTrial(cli: string, trial: Trial, key: string) {
+  const { cwd, env, args } = trial;
+  const output = await execute(process.execPath, [cli, ...args], cwd, env, 120_000);
+  const { stdout, stderr } = output;
+  let error = output.error;
+  const { assistants, final, answerText, exposedTexts, sessionSeen, invalidJson } = observePiEvents(stdout);
+  if (invalidJson) error ??= "Invalid Pi JSON event stream.";
+  if (/^(?:Error: Failed to load extension|Extension error \()/m.test(stderr)) error ??= "Pi reported an extension error.";
+  if (!sessionSeen || final?.stopReason !== "stop" || !answerText.trim()) error ??= final?.errorMessage || `No complete Pi answer (${final?.stopReason ?? "missing assistant"}).`;
+  const inputs = assistants.map(({ usage }) => usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0);
+  // Total billed context sent across assistant requests, not the size of only the last request.
+  const contextTokens = inputs.length && inputs.every((n) => Number.isFinite(n) && n > 0) ? inputs.reduce((sum, n) => sum + n, 0) : null;
+  const answer = error === null ? answerText : null;
+  if (error && answerText) exposedTexts.push(answerText);
+  return {
+    answer, exposedTexts,
+    response: {
+      error: error === null ? null : redactKey(error, key), elapsedMs: output.elapsedMs,
+      answer: answer === null ? null : redactKey(answer, key), stdout: redactKey(stdout, key), stderr: redactKey(stderr, key),
+      contextTokens, contextCharsEstimate: contextTokens === null ? null : 4 * contextTokens,
+    },
+  };
+}

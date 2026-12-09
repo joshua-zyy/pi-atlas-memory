@@ -16,6 +16,9 @@ hermes-agent/
 # Pi agent state
 .pi/
 
+# Local benchmark traces, datasets and sandbox artifacts
+benchmarks/results/
+
 # IDE
 .idea/
 .vscode/
