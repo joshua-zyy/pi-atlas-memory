@@ -55,7 +55,9 @@ test("real extension wiring: scope, mixed Top-3 recall, literal patch and frozen
   const ctx = { cwd, ui: { notify() {} }, sessionManager: { getSessionFile: () => undefined } };
   const call = (name, args, context = ctx) => tools.get(name).execute("fixture", args, undefined, undefined, context);
   const scope = "project";
-  assert.deepEqual([...tools.keys()].sort(), ["memory_delete", "memory_patch", "memory_read", "memory_search", "memory_write", "session_search"]);
+  const defaultActiveTools = [...tools.values()].filter(tool => tool.defaultActive !== false).map(tool => tool.name).sort();
+  assert.deepEqual(defaultActiveTools, ["memory_delete", "memory_patch", "memory_read", "memory_search", "memory_write", "session_search"]);
+  assert.equal(tools.get("skill_save")?.defaultActive, false);
   for (const [topic, summary, content] of [
     ["pr-workflow", "开源 issue 认领后等 24–48h 再推 PR", "先查重\n运行 pnpm ci\n不得推送\n保留其他条款\n"],
     ["build-and-ci", "构建 CI 使用 pnpm", "项目构建：pnpm test"],

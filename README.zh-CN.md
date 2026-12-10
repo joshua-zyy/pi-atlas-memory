@@ -168,7 +168,16 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 
 </details>
 
-### 3. 本地历史、撤销与引用巡检
+### 3. 沉淀可复用技能（`/memory-learn`）
+
+刚在当前会话带着 Agent 跑通一套多步工作流后，用 `/memory-learn` 一键沉淀为 Pi 原生标准的 `SKILL.md`（由 Agent 自主判断是否拆出 `scripts/`、`references/`、`assets/`）：
+
+- **平时零工具开销**：`skill_save` 默认 `defaultActive: false`，仅在 `/memory-learn` 当轮临时挂载，结束即撤回。
+- **落盘前一次选择**：写入前弹出交互选项，由你拍板**项目级 vs 全局级**、**渐进式披露 vs 仅手动触发（`/skill:<name>`）**，Agent 的建议与理由排在第一项。
+- **原生发现、隐私门禁与热重载**：技能存放在 `global/skills/` 与 `projects/<project-id>/skills/`（本插件内项目同名覆盖全局），通过 Pi 原生 `resources_discover` 暴露；存全局前过确定性隐私门禁；开启本地 Git 历史时打成单条可撤销提交，写入后自动重载生效。
+- **迭代与清理**：运行 `/memory-learn <技能名> [修改说明]` 在原版基础上增量更新（未改动附件自动保留），`/memory-learn --list` 查看已学会的技能，`/memory-learn --delete <技能名>` 确认删除。
+
+### 4. 本地历史、撤销与引用巡检
 
 - **`/memory-undo --list` 与 `/memory-undo <sha>`**：查看最近 10 次记忆提交或定向撤销某次改动；自动重建受影响的 `MEMORY.md`，不回滚 Dream 游标。
 - **`/memory-status`**：本地只读状态面板，一屏查看项目/全局主题与置顶规则数、Auto-Dream 开关与最近提交/退避报错、本地 Git 历史 `HEAD`、SQLite 会话索引数及当前检出引用健康度。
@@ -192,6 +201,7 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 
 | 命令 | 用途 |
 | --- | --- |
+| `/memory-learn` | 将当前会话跑通的流程沉淀或迭代为 Pi 技能（支持 `--project`/`--global`、`--auto`/`--manual`、`--list`、`--delete <名称>`）。 |
 | `/memory-pin` | 管理 `STANDING.md` 中的用户置顶规则（支持 `--project`、`list`、`remove <编号>`、`clear`）。 |
 | `/memory-dream` | 手动审阅当前项目或 `--global` 会话（支持 `--dry-run` 试扫、`--mark` 标为已审）。 |
 | `/memory-index-sessions` | 在默认搜索模式下，将现有 Pi 会话导入本机 SQLite 索引。 |
@@ -211,6 +221,7 @@ pi-claude-memory/
 │   ├── MEMORY.md             # 自动生成的主题目录（不入 Git）
 │   ├── STANDING.md           # 用户置顶规则（对工具和 Auto-Dream 严格只读）
 │   ├── topics/<slug>.md      # Markdown 主题真源
+│   ├── skills/<name>/        # 已学会的 Pi 技能（SKILL.md 及可选 scripts/references/assets）
 │   └── dream-cursor.json     # 已审会话游标
 ├── projects/<project-id>/    # 同样的结构，按项目隔离
 ├── runtime/auto-dream/       # 租约、冷却/退避状态与崩溃恢复日志（已从 Git 排除）

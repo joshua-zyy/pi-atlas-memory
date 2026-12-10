@@ -6,17 +6,19 @@ import { loadMemoryConfig } from "../prompt-context.js";
 import type { DatabaseManager } from "../store/db.js";
 import { GitUnavailableError } from "../store/local-git.js";
 import type { MemoryHistory } from "../store/memory-history.js";
-import type { StandingInstructions } from "../store/standing-instructions.js";
+import { SKILL_LIMIT, type SkillStore } from "../store/skill-store.js";
+import { StandingInstructions } from "../store/standing-instructions.js";
 import { TOPIC_LIMIT, type TopicStore } from "../store/topic-store.js";
 import type { AutoDreamConfig } from "../types.js";
 import { autoDreamStatePath, isProjectEligible, readRuntimeState } from "./auto-dream.js";
-import { checkMemory } from "./memory-check.js";
+import { checkBundledSkillLinks, checkMemory, checkSkillRefs } from "./memory-check.js";
 
 export interface MemoryStatusDeps {
   dataRoot: string;
   globalStore: TopicStore;
   globalStanding: StandingInstructions;
-  projectFor: (cwd: string) => { id: string; store: TopicStore; standing: StandingInstructions } | undefined;
+  globalSkills?: SkillStore;
+  projectFor: (cwd: string) => { id: string; store: TopicStore; standing: StandingInstructions; skills?: SkillStore } | undefined;
   history: MemoryHistory;
   db: DatabaseManager;
   now?: () => number;
@@ -57,21 +59,25 @@ export async function formatMemoryStatus(cwd: string, deps: MemoryStatusDeps): P
   const gitRepoRoot = repositoryRoot(realCwd);
   const gitCheckout = checkoutRoot(realCwd);
 
-  const [globalTopics, projectTopics, head] = await Promise.all([
+  const [globalTopics, projectTopics, head, globalSkillCount, projectSkillCount] = await Promise.all([
     deps.globalStore.bodies(),
     project ? project.store.bodies() : Promise.resolve(undefined),
     deps.history.head(),
+    deps.globalSkills ? deps.globalSkills.count() : Promise.resolve(undefined),
+    project?.skills ? project.skills.count() : Promise.resolve(undefined),
   ]);
   await deps.globalStanding.load();
   if (project) await project.standing.load();
 
   const lines = ["Pi Claude Memory status"];
+  const projectSkillSuffix = projectSkillCount !== undefined ? `, ${projectSkillCount}/${SKILL_LIMIT} skills` : "";
+  const globalSkillSuffix = globalSkillCount !== undefined ? `, ${globalSkillCount}/${SKILL_LIMIT} skills` : "";
   lines.push(
     project
-      ? `Project: ${project.id} (${projectTopics!.length}/${TOPIC_LIMIT} topics, ${project.standing.list().length}/${STANDING_MAX_ENTRIES} pins)`
+      ? `Project: ${project.id} (${projectTopics!.length}/${TOPIC_LIMIT} topics, ${project.standing.list().length}/${STANDING_MAX_ENTRIES} pins${projectSkillSuffix})`
       : "Project: none (not in a project directory)",
   );
-  lines.push(`Global: ${globalTopics.length}/${TOPIC_LIMIT} topics, ${deps.globalStanding.list().length}/${STANDING_MAX_ENTRIES} pins`);
+  lines.push(`Global: ${globalTopics.length}/${TOPIC_LIMIT} topics, ${deps.globalStanding.list().length}/${STANDING_MAX_ENTRIES} pins${globalSkillSuffix}`);
 
   let autoDreamConfig: AutoDreamConfig | undefined;
   let configError: string | undefined;
@@ -105,10 +111,21 @@ export async function formatMemoryStatus(cwd: string, deps: MemoryStatusDeps): P
   lines.push(`Session index: ${readSessionIndexSummary(deps.db)}`);
 
   if (!project || !gitCheckout) {
-    lines.push("References: skipped (not in a Git checkout)");
+    const globalSkillFindings = deps.globalSkills ? await checkBundledSkillLinks(deps.globalSkills, "global/skills") : [];
+    if (globalSkillFindings.length) {
+      lines.push(`References: ${globalSkillFindings.length} issue(s) (project checkout skipped: not in a Git checkout)`);
+      for (const item of globalSkillFindings) lines.push(`  - ${item}`);
+    } else {
+      lines.push("References: skipped (not in a Git checkout)");
+    }
   } else {
     try {
-      const findings = await checkMemory(gitCheckout, project.store);
+      const [topicFindings, skillFindings, globalSkillFindings] = await Promise.all([
+        checkMemory(gitCheckout, project.store),
+        project.skills ? checkSkillRefs(gitCheckout, project.skills) : Promise.resolve([]),
+        deps.globalSkills ? checkBundledSkillLinks(deps.globalSkills, "global/skills") : Promise.resolve([]),
+      ]);
+      const findings = [...topicFindings, ...skillFindings, ...globalSkillFindings];
       if (!findings.length) {
         lines.push("References: 0 missing");
       } else {

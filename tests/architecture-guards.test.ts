@@ -81,7 +81,11 @@ test("architecture guard: STANDING.md is read-only to model tools and excluded f
   }
   const autoDreamSource = await fs.readFile(path.join(REPO_ROOT, "src", "handlers", "auto-dream.ts"), "utf8");
   assert.doesNotMatch(autoDreamSource, /StandingInstructions|standing-instructions/);
+  assert.doesNotMatch(autoDreamSource, /SkillStore|skill-store|checkSkillRefs/);
   assert.match(autoDreamSource, /includeStanding:\s*false/);
+
+  const skillLearnSource = await fs.readFile(path.join(REPO_ROOT, "src", "handlers", "skill-learn.ts"), "utf8");
+  assert.doesNotMatch(skillLearnSource, /StandingInstructions|standing-instructions/);
 });
 
 test("architecture guard: non-Git directories still support ordinary project Markdown memory", async t => {

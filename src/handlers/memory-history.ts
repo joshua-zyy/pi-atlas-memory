@@ -23,7 +23,21 @@ export function registerMemoryHistoryCommands(pi: Pick<ExtensionAPI, "registerCo
     handler: async (args, ctx) => {
       try {
         const input = args.trim();
-        ctx.ui.notify(input === "--list" ? await history.list() : `Undid memory commit ${await history.undo(input)}. Dream cursors were not changed.`, "info");
+        if (input === "--list") {
+          ctx.ui.notify(await history.list(), "info");
+          return;
+        }
+        const undone = await history.undoWithDetails(input);
+        if (undone.touchedSkills) {
+          try {
+            await ctx.reload();
+            ctx.ui.notify(`Undid memory commit ${undone.target} and reloaded skills. Dream cursors were not changed.`, "info");
+          } catch (reloadErr) {
+            ctx.ui.notify(`Undid memory commit ${undone.target}, but reload failed (${String(reloadErr)}). Run /reload to refresh skills.`, "warning");
+          }
+          return;
+        }
+        ctx.ui.notify(`Undid memory commit ${undone.target}. Dream cursors were not changed.`, "info");
       } catch (err) { ctx.ui.notify(String(err), "error"); }
     },
   });

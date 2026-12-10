@@ -168,7 +168,16 @@ Path: `$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`
 
 </details>
 
-### 3. Local History, Undo & Reference Checks
+### 3. Learning Reusable Skills (`/memory-learn`)
+
+Turn a verified multi-step workflow from the current session into a native Pi Agent Skill (`SKILL.md`, plus optional `scripts/`, `references/`, or `assets/` when the agent decides bundled files help).
+
+- **Zero everyday context overhead:** `skill_save` is registered with `defaultActive: false` and only activated during a `/memory-learn` turn, then immediately removed.
+- **Interactive scope & trigger choice:** Before writing to disk, `/memory-learn` lets you choose **Project vs. Global** and **Progressive disclosure vs. Manual-only (`/skill:<name>`)**, placing the agent's recommendation and rationale first.
+- **Native discovery, privacy gate & instant reload:** Skills are stored under `global/skills/` and `projects/<project-id>/skills/` (project overrides same-named global skills within this plugin), exposed via Pi's `resources_discover`, protected by the global privacy gate when saving to `global`, recorded as a single undoable Git commit when local history is enabled, and reloaded immediately.
+- **Iterate & maintain:** Run `/memory-learn <skill-name> [changes]` to update an existing skill incrementally (unchanged attachments are preserved), `/memory-learn --list` to inspect saved skills, or `/memory-learn --delete <name>` to remove one.
+
+### 4. Local History, Undo & Reference Checks
 
 - **`/memory-undo --list` & `/memory-undo <sha>`:** View the last 10 memory commits or reverse a specific change. Rebuilds affected `MEMORY.md` indexes without rewinding Dream cursors.
 - **`/memory-status`:** Local, read-only summary of project/global topic and pin counts, Auto-Dream config and last commit/failure state, local Git history `HEAD`, SQLite session index counts, and current checkout reference health.
@@ -192,6 +201,7 @@ Path: `$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`
 
 | Command | What it does |
 | --- | --- |
+| `/memory-learn` | Distill or update a reusable Pi skill from the current session (`--project`/`--global`, `--auto`/`--manual`, `--list`, `--delete <name>`). |
 | `/memory-pin` | Manage user-authored pins in `STANDING.md` (`--project`, `list`, `remove <n>`, `clear`). |
 | `/memory-dream` | Review current project or `--global` sessions (`--dry-run` preview, `--mark` reviewed). |
 | `/memory-index-sessions` | Import existing Pi sessions into the local SQLite index (default search mode). |
@@ -211,6 +221,7 @@ pi-claude-memory/
 │   ├── MEMORY.md             # generated topic index (untracked in Git)
 │   ├── STANDING.md           # user-authored pins (read-only to tools & Auto-Dream)
 │   ├── topics/<slug>.md      # Markdown source of truth
+│   ├── skills/<name>/        # learned Pi Agent Skills (SKILL.md + optional scripts/references/assets)
 │   └── dream-cursor.json     # reviewed session watermarks
 ├── projects/<project-id>/    # same layout, isolated per project
 ├── runtime/auto-dream/       # leases, cooldown/backoff, crash journals (Git-ignored)
