@@ -23,6 +23,7 @@ export interface SessionSearchOptions {
   project?: string;
   role?: string;
   since?: string;
+  excludeSessionId?: string;
 }
 
 type SearchMatch = { type: 'fts'; query: string } | { type: 'like'; terms: string[] };
@@ -31,7 +32,7 @@ const escapeLike = (text: string) => text.replace(/[\\%_]/g, '\\$&');
 
 export function searchSessions(dbManager: DatabaseManager, query: string, options: SessionSearchOptions = {}): SessionSearchResult[] {
   if (!query.trim()) return [];
-  const { limit = 10, project, role, since } = options;
+  const { limit = 10, project, role, since, excludeSessionId } = options;
   let ftsParseError = false;
 
   const run = (match: SearchMatch): SessionSearchResult[] => {
@@ -58,6 +59,7 @@ export function searchSessions(dbManager: DatabaseManager, query: string, option
     }
     if (role) { conds.push('m.role = ?'); params.push(role); }
     if (since) { conds.push('m.timestamp >= ?'); params.push(since); }
+    if (excludeSessionId) { conds.push('s.id != ?'); params.push(excludeSessionId); }
 
     const sql = `SELECT m.session_id, s.project, m.role, m.content, m.timestamp, m.content as snippet FROM messages m JOIN sessions s ON s.id = m.session_id WHERE ${conds.join(' AND ')} ORDER BY m.timestamp DESC LIMIT ?`;
     try {

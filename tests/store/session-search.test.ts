@@ -44,7 +44,21 @@ describe('session-search', () => {
     assert.strictEqual(searchSessions(dbManager, 'Prisma', { limit: 1 }).length, 1);
     assert.ok(searchSessions(dbManager, 'Prisma', { role: 'user' }).every((r) => r.role === 'user'));
     assert.ok(searchSessions(dbManager, 'Prisma', { role: 'assistant' }).every((r) => r.role === 'assistant'));
+    assert.strictEqual(searchSessions(dbManager, 'Prisma', { excludeSessionId: 's1' }).length, 0);
     assert.strictEqual(searchSessions(dbManager, 'nonexistent-xyz').length, 0);
+  });
+
+  it('falls back to relaxed FTS terms when excluding the current live session', () => {
+    indexSession(dbManager, session({
+      id: 'past-1',
+      messages: [{ id: 'p1', role: 'user', content: 'The CI command that checks types is npm run type-audit.', timestamp: '2026-05-01T00:01:00Z' }],
+    }));
+    indexSession(dbManager, session({
+      id: 'live-now',
+      messages: [{ id: 'live-1', role: 'user', content: 'What are the two CI commands we use to check types and run the test suite?', timestamp: '2026-05-03T00:01:00Z' }],
+    }));
+    const hits = searchSessions(dbManager, 'CI commands check types run test suite', { excludeSessionId: 'live-now' });
+    assert.deepStrictEqual(hits.map((r) => r.sessionId), ['past-1']);
   });
 
   it('matches Windows project names and exact paths across case and slash styles', () => {

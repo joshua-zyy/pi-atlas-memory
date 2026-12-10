@@ -57,6 +57,11 @@ describe("registerSessionSearchTool", () => {
       const none = await tool.execute("8", { query: `missing-${"z".repeat(20_000)}` });
       assert.strictEqual(none.details.count, 0);
       assert.ok(none.content[0].text.length < 200);
+
+      const excluded = await tool.execute("9", { query: "huge-needle" }, undefined, undefined, {
+        sessionManager: { getSessionId: () => "big" },
+      });
+      assert.strictEqual(excluded.details.count, 0);
     } finally { db.close(); }
   });
 });

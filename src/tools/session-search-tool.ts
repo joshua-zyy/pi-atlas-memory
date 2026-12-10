@@ -40,7 +40,10 @@ export function registerSessionSearchTool(
     label: 'Session Search',
     description: 'Search across past Pi coding sessions for relevant conversation context. Returns bounded conversation snippets with session dates and project context.',
     promptSnippet: 'Search past conversations for relevant context',
-    promptGuidelines: ['Use session_search when the user asks about previous discussions or past work.'],
+    promptGuidelines: [
+      'Use session_search when the user asks about previous discussions or past work.',
+      'Omit role by default to search both user and assistant messages in one call; stop after 1-2 concise keyword queries if no past messages match.',
+    ],
     renderResult,
     parameters: Type.Object({
       query: Type.String({ description: 'Search query. Use natural language or specific terms.' }),
@@ -49,7 +52,7 @@ export function registerSessionSearchTool(
       limit: Type.Optional(Type.Number({ description: 'Maximum results to return (default: 10, min: 1, max: 20).', minimum: 1, maximum: 20 })),
       snippetChars: Type.Optional(Type.Number({ description: `Maximum characters per result snippet (default: ${DEFAULT_SNIPPET}, max: ${MAX_SNIPPET}).`, minimum: 100, maximum: MAX_SNIPPET })),
     }),
-    execute: async (_id, args: { query: string; project?: string; role?: string; limit?: number; snippetChars?: number }) => {
+    execute: async (_id, args: { query: string; project?: string; role?: string; limit?: number; snippetChars?: number }, _signal, _onUpdate, ctx) => {
       if (!args.query?.trim()) return textReply('query is required', { success: false, message: 'query is required' });
       const limit = Math.min(Math.max(Number.isFinite(args.limit) ? Math.floor(args.limit!) : 10, 1), 20);
       const snippetChars = Math.min(Math.max(Number.isFinite(args.snippetChars) ? Math.floor(args.snippetChars!) : DEFAULT_SNIPPET, 100), MAX_SNIPPET);
@@ -60,9 +63,10 @@ export function registerSessionSearchTool(
         return textReply(msg, { success: false, message: msg });
       }
 
-      const results = searchSessions(dbManager, args.query, { project: args.project, role: args.role, limit });
+      const excludeSessionId = ctx?.sessionManager?.getSessionId?.();
+      const results = searchSessions(dbManager, args.query, { project: args.project, role: args.role, limit, excludeSessionId });
       if (!results.length) {
-        const out = capOutput('No results found. Try a different search term or broader query.');
+        const out = capOutput('No matching past session messages found.');
         return textReply(out.text, { success: true, count: 0, message: out.text, outputChars: out.text.length, outputTruncated: out.truncated });
       }
 
