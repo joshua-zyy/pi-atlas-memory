@@ -2,6 +2,13 @@
 
 This file records changes to the Pi Claude Memory fork (derived from `pi-hermes-memory`; earlier upstream history is preserved in git history).
 
+## [1.4.1]
+
+### Fixed
+
+- Excluded the active live session ID from `session_search` so the user's current question is never echoed back as a past conversation hit or allowed to short-circuit relaxed FTS fallback queries.
+- Refined `session_search` tool guidelines and empty-result messaging so models omit redundant `role` splits and avoid repeated empty-search loops when no past messages match.
+
 ## [1.4.0]
 
 ### Added

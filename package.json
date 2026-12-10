@@ -1,6 +1,6 @@
 {
   "name": "@joshua-zyy/pi-claude-memory",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Two-level Markdown memory for Pi with exact topic edits and local session search.",
   "type": "module",
   "main": "src/index.ts",
