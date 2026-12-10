@@ -315,7 +315,7 @@ export async function scanSandboxForSecrets(
   return { leakedSecrets: [...leakedSecrets], leakedFiles: [...leakedFiles] };
 }
 
-const TRANSIENT_NETWORK_ERROR = /\b(?:UND_ERR_SOCKET|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|HTTP (?:429|502|503|504))\b/i;
+const TRANSIENT_NETWORK_ERROR = /\b(?:UND_ERR_SOCKET|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|HTTP (?:429|502|503|504)|rate[_\s-]?limit|too[_\s-]?many[_\s-]?requests)\b/i;
 
 export function isTransientNetworkError(message: string): boolean {
   // Pi's providers also emit bare statuses (Completions) and "API error (502)" (Responses).

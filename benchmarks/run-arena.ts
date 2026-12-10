@@ -414,6 +414,32 @@ async function main() {
       console.log(`Resuming from ${resumeFile}: ${reusedTraces.size} completed trial(s) reused, ${workItems.length} remaining.`);
     }
 
+    if (!dryRun && judgeModel && reusedTraces.size > 0) {
+      const fixtureById = new Map(fixtures.map((f) => [f.id, f]));
+      const rejudgeItems = [...traceMap.entries()].filter(([, trace]) => {
+        const fixture = fixtureById.get(trace.caseId);
+        return Boolean(fixture?.useJudge && trace.response?.answer !== null && (!trace.checks?.judge || trace.checks.judge.error !== null));
+      });
+      if (rejudgeItems.length > 0) {
+        console.log(`Re-judging ${rejudgeItems.length} reused trial(s) with missing or errored judge verdicts...`);
+        await runWithConcurrency(rejudgeItems, concurrency, async ([key, trace]) => {
+          const fixture = fixtureById.get(trace.caseId)!;
+          const verdict = await judgeAnswer(judgeModel, {
+            question: fixture.question,
+            answer: trace.response!.answer!,
+            expectedFacts: fixture.facts,
+            staleFacts: fixture.staleFacts,
+            expectUnknown: fixture.expectUnknown,
+            category: fixture.category,
+            questionDate: fixture.questionDate,
+          });
+          if (trace.checks) trace.checks = { ...trace.checks, judge: verdict };
+          traceMap.set(key, trace);
+          await persistCheckpoint();
+        });
+      }
+    }
+
     let completedCount = reusedTraces.size;
     const totalCount = seq;
     await runWithConcurrency(workItems, dryRun ? 1 : concurrency, async ({ plugin, run, fixture, seq: id }) => {

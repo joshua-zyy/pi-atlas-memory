@@ -107,12 +107,12 @@ export async function judgeAnswer(
       model: model.id,
       instructions: JUDGE_SYSTEM_PROMPT,
       input: [{ role: "user", content: userPrompt }],
-      max_output_tokens: 256,
+      max_output_tokens: 1024,
     }
     : {
       model: model.id,
       temperature: 0,
-      max_tokens: 256,
+      max_tokens: 512,
       messages: [
         { role: "system", content: JUDGE_SYSTEM_PROMPT },
         { role: "user", content: userPrompt },
