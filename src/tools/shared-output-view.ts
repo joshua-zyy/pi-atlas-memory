@@ -2,8 +2,8 @@ import { keyHint, type ToolRenderResultOptions } from "@earendil-works/pi-coding
 import stripAnsi from "strip-ansi";
 import { Text, sliceByColumn, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 
-export type SharedStatus = "success" | "failure" | "empty";
-export interface SharedOutputView { summary: string; expandedText: string; status: SharedStatus; }
+type SharedStatus = "success" | "failure" | "empty";
+interface SharedOutputView { summary: string; expandedText: string; status: SharedStatus; }
 interface SharedOutputTheme { fg?: (color: any, text: string) => string; getBgAnsi?: (color: any) => string; }
 type ToolCardBackground = "toolPendingBg" | "toolSuccessBg" | "toolErrorBg";
 
@@ -11,7 +11,7 @@ const rec = (v: unknown): Record<string, unknown> | null => (v !== null && typeo
 const sanitize = (text: string) => stripAnsi(text).replace(/[\p{Cc}\p{Cs}\uFFF9-\uFFFB]/gu, (c) => (c === "\n" || c === "\t" ? c : ""));
 const firstLine = (text: string) => text.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
 
-export function normalizeSharedOutputView(input: unknown): SharedOutputView {
+function normalizeSharedOutputView(input: unknown): SharedOutputView {
   const result = rec(input), details = rec(result?.details);
   const blocks = Array.isArray(result?.content)
     ? result.content.flatMap((item) => { const b = rec(item); return b?.type === "text" && typeof b.text === "string" ? [b.text] : []; })
@@ -22,6 +22,12 @@ export function normalizeSharedOutputView(input: unknown): SharedOutputView {
   const status: SharedStatus = failure ? "failure" : expandedText.trim() ? "success" : "empty";
   const summary = failure ? (detailsReason || firstLine(expandedText) || "Error") : (firstLine(expandedText) || detailsReason || "No output");
   return { summary, expandedText, status };
+}
+
+export function searchResultView(result: unknown): SharedOutputView {
+  const base = normalizeSharedOutputView(result), details = rec(rec(result)?.details);
+  if (!details || details.success === false || typeof details.count !== "number") return base;
+  return { ...base, summary: details.count === 1 ? "Found 1 result" : `Found ${details.count} results` };
 }
 
 function restoreBg(text: string, bg: ToolCardBackground, theme: SharedOutputTheme | undefined): string {

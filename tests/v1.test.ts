@@ -58,6 +58,18 @@ test("real extension wiring: scope, mixed Top-3 recall, literal patch and frozen
   const defaultActiveTools = [...tools.values()].filter(tool => tool.defaultActive !== false).map(tool => tool.name).sort();
   assert.deepEqual(defaultActiveTools, ["memory_delete", "memory_patch", "memory_read", "memory_search", "memory_write", "session_search"]);
   assert.equal(tools.get("skill_save")?.defaultActive, false);
+  await t.test("resources_discover respects project trust and prefers the project skill", async () => {
+    const data = path.join(root, "pi-claude-memory");
+    const global = path.join(data, "global", "skills", "same-name");
+    const project = path.join(data, "projects", projectId(cwd)!, "skills", "same-name");
+    for (const dir of [global, project]) {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "SKILL.md"), "---\nname: same-name\ndescription: Fixture.\n---\nCheck.\n");
+    }
+    const discover = handlers.get("resources_discover");
+    assert.deepEqual(discover({ cwd }, { isProjectTrusted: () => true }), { skillPaths: [project] });
+    assert.deepEqual(discover({ cwd }, { isProjectTrusted: () => false }), { skillPaths: [global] });
+  });
   for (const [topic, summary, content] of [
     ["pr-workflow", "开源 issue 认领后等 24–48h 再推 PR", "先查重\n运行 pnpm ci\n不得推送\n保留其他条款\n"],
     ["build-and-ci", "构建 CI 使用 pnpm", "项目构建：pnpm test"],

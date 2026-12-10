@@ -86,12 +86,15 @@ test("MemoryHistory migrates legacy exclude idempotently, commits skill batches,
   // 3. /memory-undo on project skill commit reloads Pi and lets global skill reappear!
   const handlers = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]>();
   const notes: string[] = [];
-  let reloads = 0;
+  let reloads = 0, failReload = false;
   registerMemoryHistoryCommands({ registerCommand: (name, cmd) => handlers.set(name, cmd.handler) }, history);
   const ctx = {
     hasUI: true,
     ui: { confirm: async () => true, notify: (msg: string) => notes.push(msg) },
-    reload: async () => { reloads += 1; },
+    reload: async () => {
+      reloads += 1;
+      if (failReload) throw new Error("Fixture reload failure");
+    },
   } as unknown as ExtensionCommandContext;
 
   await handlers.get("memory-undo")!(p1.commitSha!, ctx);
@@ -104,8 +107,10 @@ test("MemoryHistory migrates legacy exclude idempotently, commits skill batches,
   );
 
   // 4. Undoing the global skill commit ALSO undoes assets/dream-cursor.json (does not mistake it for scope dream-cursor.json).
+  failReload = true;
   await handlers.get("memory-undo")!(g1.commitSha!, ctx);
   assert.equal(reloads, 2);
+  assert.match(notes.at(-1)!, /reload failed .*Run \/reload/);
   await assert.rejects(fs.access(path.join(f.dataRoot, "global", "skills", "deploy-check", "assets", "dream-cursor.json")));
   assert.deepEqual(discoverScopedSkillPathsSync(f.dataRoot, projectId), []);
 
@@ -117,109 +122,50 @@ test("MemoryHistory migrates legacy exclude idempotently, commits skill batches,
   assert.equal(await memoryGit(f.dataRoot, "status", "--porcelain"), "");
 });
 
-for (const [oldPath, newPath] of [
-  ["assets/sample", "assets/sample/example.txt"],
-  ["assets/sample/example.txt", "assets/sample"],
-] as const) {
-  test(`MemoryHistory saves ${oldPath} -> ${newPath} and /memory-undo restores the original`, async (t) => {
-    const { dataRoot } = await dreamFixture(t);
-    const history = new MemoryHistory(dataRoot);
-    await history.init();
-    const store = new SkillStore(path.join(dataRoot, "global"), history);
-    const source = { name: "replace-attachment", description: "Replace an attachment." };
-    const created = await store.save({
-      ...source,
-      instructions: "v1",
-      files: [{ path: oldPath, content: "old" }],
-    });
-    const before = await fs.readFile(created.filePath, "utf8");
-    const updated = await store.save({
-      ...source,
-      instructions: "v2",
-      removeFiles: [oldPath],
-      files: [{ path: newPath, content: "new" }],
-    });
-    assert.ok(updated.commitSha);
-    assert.equal(await history.cleanHead(), updated.commitSha);
-    assert.equal(await fs.readFile(path.join(created.dir, newPath), "utf8"), "new");
-
-    const handlers = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]>();
-    const notes: string[] = [];
-    registerMemoryHistoryCommands({ registerCommand: (name, cmd) => handlers.set(name, cmd.handler) }, history);
-    await handlers.get("memory-undo")!(updated.commitSha, {
-      reload: async () => {},
-      ui: { notify: (msg: string) => notes.push(msg) },
-    } as unknown as ExtensionCommandContext);
-    assert.match(notes.at(-1)!, /reloaded skills/);
-    assert.equal(await fs.readFile(created.filePath, "utf8"), before);
-    assert.equal(await fs.readFile(path.join(created.dir, oldPath), "utf8"), "old");
-    assert.equal(await memoryGit(dataRoot, "status", "--porcelain"), "");
-  });
-}
-
-test("MemoryHistory refuses to replace a skill directory containing an ignored file before journaling", async (t) => {
+test("MemoryHistory commits and rolls back ordinary skill updates without deleting unmanaged files", async (t) => {
   const { dataRoot } = await dreamFixture(t);
   const history = new MemoryHistory(dataRoot);
   await history.init();
   const store = new SkillStore(path.join(dataRoot, "global"), history);
-  const source = { name: "replace-directory", description: "Replace an attachment directory." };
+  const source = { name: "edit-attachments", description: "Edit an attachment bundle." };
   const created = await store.save({
-    ...source,
-    instructions: "v1",
-    files: [{ path: "assets/sample/old.txt", content: "old" }],
+    ...source, instructions: "v1", files: [{ path: "assets/sample/old.txt", content: "old" }],
   });
   const before = await fs.readFile(created.filePath, "utf8");
-  const sample = path.join(created.dir, "assets", "sample");
-  const keep = path.join(sample, ".gitkeep");
-  const journalFile = path.join(dataRoot, "runtime", "rejected-skill", "pending.json");
+  const sample = path.join(created.dir, "assets", "sample"), keep = path.join(sample, ".gitkeep");
   await fs.writeFile(keep, "unmanaged");
-  assert.equal(await history.cleanHead(), created.commitSha);
+  const journalFile = path.join(dataRoot, "runtime", "test-skill", "pending.json");
+  await assert.rejects(history.commitSkillBatch({
+    scopePrefix: "global", skillName: source.name, subject: "skill: invalid target", journalFile,
+    files: [{ file: created.filePath, content: "invalid" }, { file: sample, content: "not a file" }],
+  }), /Not a regular memory source/);
+  await assert.rejects(fs.access(path.dirname(journalFile)), { code: "ENOENT" });
+  assert.equal(await fs.readFile(created.filePath, "utf8"), before);
 
-  await assert.rejects(() => store.save({
-    ...source,
-    instructions: "v2",
-    removeFiles: ["assets/sample/old.txt"],
-    files: [{ path: "assets/sample", content: "new" }],
-  }, { journalFile }), /unmanaged.*\.gitkeep/i);
+  const update = {
+    ...source, instructions: "v2", removeFiles: ["assets/sample/old.txt"],
+    files: [{ path: "assets/new/item.txt", content: "new" }],
+  };
+  await memoryGit(dataRoot, "config", "--local", "user.name", "");
+  await assert.rejects(store.save(update, { journalFile }), /rolled back:[\s\S]*empty ident name/);
   assert.equal(await fs.readFile(created.filePath, "utf8"), before);
   assert.equal(await fs.readFile(path.join(sample, "old.txt"), "utf8"), "old");
   assert.equal(await fs.readFile(keep, "utf8"), "unmanaged");
   assert.equal(await history.cleanHead(), created.commitSha);
-  await assert.rejects(fs.lstat(path.dirname(journalFile)), { code: "ENOENT" });
+  await assert.rejects(fs.access(journalFile), { code: "ENOENT" });
+  await assert.rejects(fs.access(path.join(created.dir, "assets", "new")), { code: "ENOENT" });
+
+  await memoryGit(dataRoot, "config", "--local", "user.name", "Pi Claude Memory");
+  const updated = await store.save(update);
+  assert.deepEqual(updated.attachments, ["assets/new/item.txt"]);
+  assert.equal(await fs.readFile(keep, "utf8"), "unmanaged");
+  assert.equal(await history.cleanHead(), updated.commitSha);
+  await history.undo(updated.commitSha!);
+  assert.equal(await fs.readFile(created.filePath, "utf8"), before);
+  assert.equal(await fs.readFile(path.join(sample, "old.txt"), "utf8"), "old");
+  assert.equal(await fs.readFile(keep, "utf8"), "unmanaged");
+  assert.equal(await memoryGit(dataRoot, "status", "--porcelain"), "");
 });
-
-for (const [oldPath, newPath] of [
-  ["assets/sample", "assets/sample/nested/example.txt"],
-  ["assets/sample/nested/example.txt", "assets/sample"],
-] as const) {
-  test(`MemoryHistory rolls back a failed skill commit changing ${oldPath} to ${newPath}`, async (t) => {
-    const { dataRoot } = await dreamFixture(t);
-    const history = new MemoryHistory(dataRoot);
-    await history.init();
-    const store = new SkillStore(path.join(dataRoot, "global"), history);
-    const source = { name: "rollback-replacement", description: "Roll back an attachment replacement." };
-    const created = await store.save({
-      ...source,
-      instructions: "v1",
-      files: [{ path: oldPath, content: "old" }],
-    });
-    const before = await fs.readFile(created.filePath, "utf8");
-    const journalFile = path.join(dataRoot, "runtime", "rollback-skill", "pending.json");
-    await memoryGit(dataRoot, "config", "--local", "user.name", "");
-
-    await assert.rejects(() => store.save({
-      ...source,
-      instructions: "v2",
-      removeFiles: [oldPath],
-      files: [{ path: newPath, content: "new" }],
-    }, { journalFile }), /Skill batch commit failed and was rolled back:[\s\S]*empty ident name/);
-    assert.equal(await fs.readFile(created.filePath, "utf8"), before);
-    assert.equal(await fs.readFile(path.join(created.dir, oldPath), "utf8"), "old");
-    assert.deepEqual((await store.read(source.name))?.attachments, [oldPath]);
-    assert.equal(await history.cleanHead(), created.commitSha);
-    await assert.rejects(fs.lstat(journalFile), { code: "ENOENT" });
-  });
-}
 
 test("MemoryHistory isolates Dream batches from skill batches and rejects stale HEAD or forged journals", async (t) => {
   const f = await dreamFixture(t);
@@ -248,6 +194,11 @@ test("MemoryHistory isolates Dream batches from skill batches and rejects stale 
     files: [{ file: path.join(f.dataRoot, "global", "skills", "evil", "SKILL.md"), content: "---\nname: evil\ndescription: x\n---\nhi\n" }],
   }), /Not an allowed Auto-Dream batch source/);
 
+  await assert.rejects(() => history.commitBatch({
+    expectedHead: currentHead, journalFile: dreamJournal, subject: "dream: invalid deletion",
+    files: [{ file: path.join(f.dataRoot, "global", "dream-cursor.json"), content: null }],
+  }), /Not an allowed Auto-Dream batch deletion/);
+
   // Forged Auto-Dream recovery journal referencing a skill file is rejected.
   await fs.mkdir(path.dirname(dreamJournal), { recursive: true });
   await fs.writeFile(dreamJournal, JSON.stringify({
@@ -272,6 +223,18 @@ test("MemoryHistory isolates Dream batches from skill batches and rejects stale 
     skillName: "my-skill",
     files: [{ file: path.join(f.dataRoot, "global", "skills", "other-skill", "SKILL.md"), content: "bad" }],
   }), /Not an allowed skill batch target/);
+
+  // Recovery uses the same single-skill allowlist as commits.
+  const skillJournal = path.join(f.dataRoot, "runtime", "skill-learn", "pending__global__my-skill.json");
+  await fs.mkdir(path.dirname(skillJournal), { recursive: true });
+  for (const rel of ["global/topics/topic-a.md", "global/skills/other-skill/SKILL.md", "projects/demo/skills/my-skill/SKILL.md"]) {
+    await fs.writeFile(skillJournal, JSON.stringify({
+      version: 1, baselineHead: currentHead, commitSubject: "skill: forged",
+      files: [{ path: rel, before: "bad", after: null }],
+    }));
+    await assert.rejects(history.recoverAllPendingSkillBatches(), /Invalid skill recovery journal path/);
+  }
+  await fs.rm(skillJournal);
 
   // Failed skill commit rolls back written files cleanly and leaves git status clean.
   await memoryGit(f.dataRoot, "config", "--local", "user.name", "");

@@ -2,8 +2,7 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { Box, visibleWidth, type Component } from "@earendil-works/pi-tui";
-import { createSharedToolResultRenderer } from "../../src/tools/shared-output-view.js";
-import { searchResultView } from "../../src/tools/tool-result-views.js";
+import { createSharedToolResultRenderer, searchResultView } from "../../src/tools/shared-output-view.js";
 
 initTheme();
 

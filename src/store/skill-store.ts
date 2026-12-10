@@ -5,7 +5,7 @@ import { scanContent } from "./content-scanner.js";
 import { checkGlobalSkillPrivacyGate, type GlobalPrivacyContext } from "./global-privacy-gate.js";
 import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
 import type { BatchFileWrite, MemoryHistory } from "./memory-history.js";
-import { atomicWrite } from "./topic-store.js";
+import { checkSourcePath, optionalFile, optionalStat, writeSourceFile } from "./topic-store.js";
 
 export const SKILL_LIMIT = 30;
 export const SKILL_MAX_NAME_LENGTH = 64;
@@ -13,720 +13,296 @@ export const SKILL_MAX_DESCRIPTION_LENGTH = 1024;
 export const SKILL_MAX_INSTRUCTIONS_LINES = 500;
 export const SKILL_MAX_FILES = 8;
 export const SKILL_MAX_TOTAL_BYTES = 64 * 1024;
-export const SKILL_ATTACHMENT_DIRS = ["scripts", "references", "assets"] as const;
+export const SKILL_ATTACHMENT_DIRS: readonly string[] = ["scripts", "references", "assets"];
 
-const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const RESERVED_WIN_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-const SAFE_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
+const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const MAX_ATTACHMENT_DEPTH = 4;
+const SKILL_SOURCE = /^(global|projects\/[a-z0-9-]+)\/skills\/([^/]+)\/(.+)$/;
+const validName = (name: string) => name.length <= SKILL_MAX_NAME_LENGTH && NAME.test(name) && !RESERVED.test(name);
 
-export interface SkillFileInput {
-  path: string;
-  content: string;
+type SkillFile = { path: string; content: string };
+interface SkillSaveInput {
+  name: string; description: string; instructions: string; disableModelInvocation?: boolean;
+  files?: SkillFile[]; removeFiles?: string[];
 }
-
-export interface SkillSaveInput {
-  name: string;
-  description: string;
-  instructions: string;
-  disableModelInvocation?: boolean;
-  files?: SkillFileInput[];
-  removeFiles?: string[];
-}
-
 export interface SkillSummary {
-  name: string;
-  description: string;
-  disableModelInvocation: boolean;
-  dir: string;
-  filePath: string;
-  attachments: string[];
+  name: string; description: string; disableModelInvocation: boolean; attachments: string[];
+  dir: string; filePath: string;
 }
-
-export interface StoredSkill extends SkillSummary {
-  instructions: string;
-  rawSkillMd: string;
-  files: Map<string, string>;
-}
-
-export interface PlannedSkillWrite {
-  mode: "create" | "update";
-  name: string;
-  description: string;
-  disableModelInvocation: boolean;
-  instructions: string;
-  changed: boolean;
-  skillMd: string;
-  addedFiles: string[];
-  updatedFiles: string[];
-  removedFiles: string[];
-  finalAttachments: SkillFileInput[];
-  batchWrites: BatchFileWrite[];
-}
-
-export interface SkillSaveOptions {
-  expectedHead?: string;
-  isGlobal?: boolean;
-  privacyContext?: GlobalPrivacyContext;
-  journalFile?: string;
-  signal?: AbortSignal;
-}
-
-export interface SkillSaveResult {
-  status: "created" | "updated" | "unchanged";
-  name: string;
-  dir: string;
-  filePath: string;
-  commitSha?: string;
-  addedFiles: string[];
-  updatedFiles: string[];
-  removedFiles: string[];
-  attachments: string[];
-  disableModelInvocation: boolean;
-}
-
-export interface SkillDeleteOptions {
-  expectedHead?: string;
-  journalFile?: string;
-}
-
-export interface SkillDeleteResult {
-  name: string;
-  removedFiles: string[];
-  commitSha?: string;
-}
-
-function isReservedWindowsSegment(segment: string): boolean {
-  const stem = segment.split(".")[0] ?? segment;
-  return RESERVED_WIN_NAME.test(stem);
-}
+export interface StoredSkill extends SkillSummary { instructions: string; rawSkillMd: string; files: Map<string, string>; }
+interface MutationOptions { expectedHead?: string; journalFile?: string; signal?: AbortSignal; }
+type WriteBatch = (action: "create" | "update" | "delete", files: BatchFileWrite[]) => Promise<string | undefined>;
+interface FileChanges { addedFiles: string[]; updatedFiles: string[]; removedFiles: string[]; }
+export type SkillSaveResult = SkillSummary & FileChanges & { status: "created" | "updated" | "unchanged"; commitSha?: string };
+export type PlannedSkillWrite = Awaited<ReturnType<SkillStore["planSave"]>>;
 
 export function normalizeSkillName(input: string): string {
   const slug = input.trim().toLowerCase();
-  if (!slug || slug.length > SKILL_MAX_NAME_LENGTH || !SKILL_NAME_RE.test(slug) || isReservedWindowsSegment(slug)) {
-    throw new Error(`Skill name must be ASCII kebab-case (1-${SKILL_MAX_NAME_LENGTH} chars, e.g. release-flow).`);
-  }
+  if (!validName(slug)) throw new Error(`Skill name must be ASCII kebab-case (1-${SKILL_MAX_NAME_LENGTH} chars, e.g. release-flow).`);
   return slug;
 }
 
-export function normalizeAttachmentPath(input: string): string {
-  if (typeof input !== "string" || !input || input !== input.trim()) {
-    throw new Error("Attachment path must be a non-empty relative path without leading or trailing spaces.");
+function attachmentError(rel: string): string | undefined {
+  const [top, ...parts] = rel.split("/");
+  if (!parts.length || parts.length >= MAX_ATTACHMENT_DEPTH || /[\0\r\n\\]/.test(rel)) {
+    return "use forward-slash paths under scripts/, references/, or assets/ (depth 2–4)";
   }
-  if (/[\0\r\n\\]/.test(input) || /^[a-zA-Z]:/.test(input) || input.startsWith("/")) {
-    throw new Error(`Invalid attachment path "${input}": use forward-slash relative paths under scripts/, references/, or assets/.`);
-  }
-  const parts = input.split("/");
-  if (parts.length < 2 || parts.length > MAX_ATTACHMENT_DEPTH) {
-    throw new Error(`Invalid attachment path "${input}": must be inside scripts/, references/, or assets/ (depth 2-${MAX_ATTACHMENT_DEPTH}).`);
-  }
-  if (!(SKILL_ATTACHMENT_DIRS as readonly string[]).includes(parts[0]!)) {
-    throw new Error(`Invalid attachment path "${input}": only scripts/, references/, and assets/ directories are allowed.`);
-  }
-  for (const part of parts.slice(1)) {
-    if (!part || part === "." || part === ".." || part.startsWith(".") || !SAFE_SEGMENT_RE.test(part) || isReservedWindowsSegment(part)) {
-      throw new Error(`Invalid attachment path segment "${part}" in "${input}".`);
-    }
-  }
-  return parts.join("/");
+  if (!SKILL_ATTACHMENT_DIRS.includes(top)) return "only scripts/, references/, and assets/ directories are allowed";
+  const bad = parts.find((p) => !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(p) || RESERVED.test(p.split(".")[0]));
+  if (bad !== undefined) return `Invalid attachment path segment "${bad}"`;
 }
 
-function checkTextNoBinary(text: string, label: string): void {
-  if (text.includes("\u0000")) {
-    throw new Error(`${label} must be UTF-8 text (binary NUL bytes are not allowed).`);
-  }
+function attachmentPath(rel: string): string {
+  const error = attachmentError(rel);
+  if (error) throw new Error(`Invalid attachment path "${rel}": ${error}.`);
+  return rel;
 }
 
-function checkDescription(raw: string): string {
-  checkTextNoBinary(raw, "Skill description");
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > SKILL_MAX_DESCRIPTION_LENGTH || /[\r\n\u2028\u2029]/.test(trimmed)) {
-    throw new Error(`Skill description must be a non-empty single line of at most ${SKILL_MAX_DESCRIPTION_LENGTH} characters.`);
-  }
-  const blocked = scanContent(trimmed);
-  if (blocked) throw new Error(blocked);
-  return trimmed;
+export function skillSource(rel: string) {
+  const match = SKILL_SOURCE.exec(rel);
+  if (!match) return;
+  const [, scope, name, file] = match;
+  if (validName(name) && (file === "SKILL.md" || !attachmentError(file))) return { dir: `${scope}/skills/${name}`, file };
 }
 
-function checkInstructions(raw: string): string {
-  checkTextNoBinary(raw, "Skill instructions");
-  const normalized = raw.replace(/\r\n/g, "\n").trim();
-  if (!normalized) throw new Error("Skill instructions cannot be empty.");
-  const lineCount = normalized.split("\n").length;
-  if (lineCount > SKILL_MAX_INSTRUCTIONS_LINES) {
-    throw new Error(`Skill instructions exceed ${SKILL_MAX_INSTRUCTIONS_LINES} lines (${lineCount}). Move detailed guides into references/ or helper logic into scripts/.`);
+export function checkSkillPathConflicts(paths: Iterable<string>): void {
+  const names = new Map<string, string>();
+  for (const rel of paths) {
+    const lower = rel.toLowerCase(), prior = names.get(lower);
+    if (prior && prior !== rel) throw new Error(`Case-colliding attachment paths: "${prior}" and "${rel}".`);
+    names.set(lower, rel);
   }
-  const blocked = scanContent(normalized);
-  if (blocked) throw new Error(blocked);
-  return `${normalized}\n`;
-}
-
-export function formatSkillMarkdown(name: string, description: string, instructions: string, disableModelInvocation: boolean): string {
-  const header = [
-    "---",
-    `name: ${name}`,
-    `description: ${JSON.stringify(description)}`,
-    ...(disableModelInvocation ? ["disable-model-invocation: true"] : []),
-    "---",
-    "",
-  ];
-  return `${header.join("\n")}${instructions.endsWith("\n") ? instructions : `${instructions}\n`}`;
-}
-
-function parseYamlScalar(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (typeof parsed === "string") return parsed;
-    } catch { /* fall back to unquoted */ }
-  }
-  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
-    return trimmed.slice(1, -1).replace(/''/g, "'");
-  }
-  return trimmed;
-}
-
-export function parseSkillMarkdown(raw: string, fallbackName: string): {
-  name: string;
-  description: string;
-  disableModelInvocation: boolean;
-  instructions: string;
-} {
-  const normalized = raw.replace(/\r\n/g, "\n");
-  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(normalized);
-  if (!match) throw new Error(`Invalid SKILL.md frontmatter in "${fallbackName}".`);
-  let name = fallbackName;
-  let description = "";
-  let disableModelInvocation = false;
-  for (const line of match[1]!.split("\n")) {
-    const kv = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(line.trim());
-    if (!kv) continue;
-    const [, key, value] = kv;
-    if (key === "name" && value.trim()) name = parseYamlScalar(value);
-    else if (key === "description") description = parseYamlScalar(value);
-    else if (key === "disable-model-invocation") disableModelInvocation = value.trim() === "true";
-  }
-  if (!description.trim()) throw new Error(`Missing description in SKILL.md for "${fallbackName}".`);
-  return {
-    name,
-    description: description.trim(),
-    disableModelInvocation,
-    instructions: normalized.slice(match[0].length),
-  };
-}
-
-async function lstatOptional(file: string): Promise<fsSync.Stats | undefined> {
-  try { return await fs.lstat(file); }
-  catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
-  }
-}
-
-async function assertReplaceableSkillDir(dir: string, rel: string, removals: ReadonlySet<string>): Promise<void> {
-  // Only directories on the paths of removals will be pruned, even if a partial batch already removed the files.
-  if (![...removals].some((file) => file.startsWith(`${rel}/`))) {
-    throw new Error(`Cannot replace skill directory: unmanaged entry "${rel}".`);
-  }
-  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-    const child = `${rel}/${entry.name}`;
-    if (entry.isDirectory()) {
-      await assertReplaceableSkillDir(path.join(dir, entry.name), child, removals);
-    } else if (!entry.isFile() || !removals.has(child)) {
-      throw new Error(`Cannot replace skill directory: unmanaged entry "${child}".`);
+  for (const [lower, rel] of names) {
+    for (let p = path.posix.dirname(lower); p !== "."; p = path.posix.dirname(p)) {
+      if (names.has(p)) throw new Error(`Attachment path conflict: "${names.get(p)}" cannot be both a file and a parent directory of "${rel}".`);
     }
   }
 }
 
-// Check each component without following symlinks. Return whether a regular file exists there now.
-export async function checkSkillFilePath(root: string, rel: string, removals?: ReadonlySet<string>): Promise<boolean> {
-  const parts = rel.split("/");
-  let cur = root;
-  for (const [i, part] of parts.entries()) {
-    cur = path.join(cur, part);
-    const info = await lstatOptional(cur);
-    if (!info) return false;
-    const prefix = parts.slice(0, i + 1).join("/");
-    if (i === parts.length - 1) {
-      if (info.isFile()) return true;
-      if (info.isDirectory() && removals) {
-        await assertReplaceableSkillDir(cur, prefix, removals);
-        return false;
-      }
-    } else {
-      if (info.isDirectory()) continue;
-      if (info.isFile() && removals?.has(prefix)) return false;
-    }
-    throw new Error(`Not a regular skill file path: ${prefix}`);
-  }
-  return false;
+function checkText(text: string, label: string): void {
+  if (text.includes("\0")) throw new Error(`${label} must be UTF-8 text (binary NUL bytes are not allowed).`);
+  const blocked = scanContent(text);
+  if (blocked) throw new Error(`${label}: ${blocked}`);
 }
 
-async function readRegularFile(file: string): Promise<string> {
-  const info = await fs.lstat(file);
-  if (!info.isFile()) throw new Error(`Not a regular skill file: ${file}`);
-  return fs.readFile(file, "utf8");
+function parseSkillMarkdown(raw: string, file: string) {
+  const text = raw.replaceAll("\r\n", "\n");
+  const head = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text);
+  if (!head) throw new Error(`Invalid SKILL.md frontmatter in ${file}.`);
+  const fields = new Map(Array.from(head[1].matchAll(/^[ \t]*([\w-]+):[ \t]*(.*)$/gm), ([, key, value]) => [key, value.trim()]));
+  const value = fields.get("description") ?? "";
+  let description: unknown = value;
+  if (value.startsWith('"')) description = JSON.parse(value);
+  else if (value.startsWith("'") && value.endsWith("'")) description = value.slice(1, -1).replaceAll("''", "'");
+  if (typeof description !== "string" || !description.trim()) throw new Error(`Missing description in ${file}.`);
+  return { description: description.trim(), disableModelInvocation: fields.get("disable-model-invocation") === "true", instructions: text.slice(head[0].length) };
 }
 
-async function walkAttachments(skillDir: string): Promise<Map<string, string>> {
-  const result = new Map<string, string>();
-  const walk = async (relDir: string, depth: number): Promise<void> => {
-    const absDir = path.join(skillDir, ...relDir.split("/"));
-    const info = await lstatOptional(absDir);
+async function walkAttachments(dir: string): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  const walk = async (rel: string, depth: number): Promise<void> => {
+    const abs = path.join(dir, rel), info = await optionalStat(abs);
     if (!info) return;
-    if (!info.isDirectory()) throw new Error(`Not a regular skill directory: ${absDir}`);
-    const entries = await fs.readdir(absDir, { withFileTypes: true });
-    for (const entry of entries) {
+    if (!info.isDirectory()) throw new Error(`Not a regular skill directory: ${abs}`);
+    for (const entry of await fs.readdir(abs, { withFileTypes: true })) {
       if (entry.name.startsWith(".")) continue;
-      const relPath = `${relDir}/${entry.name}`;
-      const absPath = path.join(absDir, entry.name);
-      const entryStat = await fs.lstat(absPath);
-      if (entryStat.isSymbolicLink()) throw new Error(`Symbolic links are not allowed inside skills: ${relPath}`);
-      if (entryStat.isDirectory()) {
-        if (depth >= MAX_ATTACHMENT_DEPTH) throw new Error(`Skill attachment directory too deep: ${relPath}`);
-        await walk(relPath, depth + 1);
-      } else if (entryStat.isFile()) {
-        const cleanRel = normalizeAttachmentPath(relPath);
-        result.set(cleanRel, await readRegularFile(absPath));
-      } else {
-        throw new Error(`Unsupported entry inside skill directory: ${relPath}`);
-      }
+      const child = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (depth >= MAX_ATTACHMENT_DEPTH) throw new Error(`Skill attachment directory too deep: ${child}`);
+        await walk(child, depth + 1);
+      } else if (entry.isFile()) {
+        const rel = attachmentPath(child), content = await optionalFile(path.join(dir, rel));
+        if (content !== undefined) files.set(rel, content);
+      } else throw new Error(`Unsupported entry inside skill directory (no symbolic links): ${child}`);
     }
   };
   for (const top of SKILL_ATTACHMENT_DIRS) await walk(top, 2);
-  return result;
+  return files;
 }
 
-async function removeEmptyDirIfPresent(dir: string): Promise<void> {
+export async function cleanupEmptySkillDirs(dir: string, touched: readonly string[]): Promise<void> {
+  const dirs = new Set(SKILL_ATTACHMENT_DIRS);
+  for (const rel of touched) for (let p = path.posix.dirname(rel); p !== "."; p = path.posix.dirname(p)) dirs.add(p);
+  for (const sub of [...dirs].sort((a, b) => b.length - a.length).concat(".")) {
+    const abs = path.join(dir, sub);
+    if (!(await optionalStat(abs))?.isDirectory()) continue;
+    try { await fs.rmdir(abs); }
+    catch (err) { if (!["ENOTEMPTY", "ENOENT", "EEXIST"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err; }
+  }
+}
+
+function statSync(file: string): fsSync.Stats | undefined {
+  try { return fsSync.lstatSync(file, { throwIfNoEntry: false }); } catch { return; }
+}
+
+function discoverDirs(root: string, rel: string): string[] {
+  let dir = root;
+  for (const part of rel.split("/")) {
+    dir = path.join(dir, part);
+    if (!statSync(dir)?.isDirectory()) return [];
+  }
   try {
-    const info = await lstatOptional(dir);
-    if (!info || !info.isDirectory()) return;
-    await fs.rmdir(dir);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "ENOTEMPTY" && code !== "ENOENT" && code !== "EEXIST") throw err;
-  }
+    return fsSync.readdirSync(dir, { withFileTypes: true })
+      .filter((e) => validName(e.name) && e.isDirectory()
+        && statSync(path.join(dir, e.name))?.isDirectory()
+        && statSync(path.join(dir, e.name, "SKILL.md"))?.isFile())
+      .map((e) => e.name).sort((a, b) => a.localeCompare(b));
+  } catch { return []; }
 }
 
-export async function cleanupEmptySkillDirs(skillDir: string, touchedAttachments: string[]): Promise<void> {
-  const dirs = new Set<string>();
-  for (const rel of touchedAttachments) {
-    let cur = path.dirname(rel);
-    while (cur && cur !== ".") {
-      dirs.add(cur);
-      cur = path.dirname(cur);
-    }
+export function discoverScopedSkillPathsSync(root: string, project?: string): string[] {
+  const skills = new Map<string, string>();
+  const scopes = project && /^[a-z0-9-]+$/.test(project) ? [`projects/${project}`, "global"] : ["global"];
+  for (const scope of scopes) for (const name of discoverDirs(root, `${scope}/skills`)) {
+    if (!skills.has(name)) skills.set(name, path.join(root, scope, "skills", name));
   }
-  for (const top of SKILL_ATTACHMENT_DIRS) dirs.add(top);
-  const sorted = [...dirs].sort((a, b) => b.split("/").length - a.split("/").length || b.localeCompare(a));
-  for (const rel of sorted) await removeEmptyDirIfPresent(path.join(skillDir, ...rel.split("/")));
-  await removeEmptyDirIfPresent(skillDir);
-}
-
-/**
- * Synchronously discovers valid skill directories directly containing a regular SKILL.md.
- * Skips missing directories and symlinks so Pi receives only verified, non-colliding skill dirs.
- */
-export function discoverSkillDirsSync(skillsDir: string): Array<{ name: string; dir: string }> {
-  let stat: fsSync.Stats;
-  try { stat = fsSync.lstatSync(skillsDir); }
-  catch { return []; }
-  if (!stat.isDirectory()) return [];
-
-  let entries: fsSync.Dirent[];
-  try { entries = fsSync.readdirSync(skillsDir, { withFileTypes: true }); }
-  catch { return []; }
-
-  const discovered: Array<{ name: string; dir: string }> = [];
-  for (const entry of entries) {
-    if (!SKILL_NAME_RE.test(entry.name) || entry.name.length > SKILL_MAX_NAME_LENGTH || isReservedWindowsSegment(entry.name)) continue;
-    const dir = path.join(skillsDir, entry.name);
-    let dirStat: fsSync.Stats;
-    try { dirStat = fsSync.lstatSync(dir); }
-    catch { continue; }
-    if (!dirStat.isDirectory()) continue;
-    const skillFile = path.join(dir, "SKILL.md");
-    try {
-      if (!fsSync.lstatSync(skillFile).isFile()) continue;
-    } catch { continue; }
-    discovered.push({ name: entry.name, dir });
-  }
-  return discovered.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-async function assertNoSymlinkAncestors(rootDir: string, relParts: string[]): Promise<void> {
-  let cur = rootDir;
-  for (const part of relParts) {
-    cur = path.join(cur, part);
-    const info = await lstatOptional(cur);
-    if (!info) return;
-    if (!info.isDirectory()) throw new Error(`Not a regular skill directory ancestor: ${cur}`);
-  }
-}
-
-function isRealDirChainSync(rootDir: string, relParts: string[]): boolean {
-  let cur = rootDir;
-  for (const part of relParts) {
-    cur = path.join(cur, part);
-    let info: fsSync.Stats;
-    try { info = fsSync.lstatSync(cur); }
-    catch { return false; }
-    if (!info.isDirectory()) return false;
-  }
-  return true;
-}
-
-/**
- * Returns deduplicated skill directories for Pi's `resources_discover` hook:
- * project skills come first and override same-named global skills within this plugin.
- * Verifies every ancestor component under dataRoot is a real directory (not a symlink/junction).
- */
-export function discoverScopedSkillPathsSync(
-  dataRoot: string,
-  project?: string,
-): string[] {
-  const seen = new Set<string>();
-  const paths: string[] = [];
-  const addFrom = (relParts: string[]) => {
-    if (!isRealDirChainSync(dataRoot, relParts)) return;
-    const skillsDir = path.join(dataRoot, ...relParts);
-    for (const item of discoverSkillDirsSync(skillsDir)) {
-      if (seen.has(item.name)) continue;
-      seen.add(item.name);
-      paths.push(item.dir);
-    }
-  };
-  if (project) addFrom(["projects", project, "skills"]);
-  addFrom(["global", "skills"]);
-  return paths;
+  return [...skills.values()];
 }
 
 export class SkillStore {
-  readonly skillsDir: string;
-  readonly scopePrefix: string;
+  private readonly root: string;
+  private readonly skillsDir: string;
+  private readonly scopePrefix: string;
 
-  constructor(private readonly scopeDir: string, private readonly history?: MemoryHistory, scopePrefix?: string) {
+  constructor(scopeDir: string, private readonly history?: MemoryHistory, scopePrefix?: string) {
     this.skillsDir = path.join(scopeDir, "skills");
-    this.scopePrefix = scopePrefix ?? (path.basename(scopeDir) === "global" ? "global" : `projects/${path.basename(scopeDir)}`);
+    const base = path.basename(scopeDir);
+    this.scopePrefix = scopePrefix ?? (base === "global" ? "global" : `projects/${base}`);
+    this.root = path.resolve(scopeDir, ...this.scopePrefix.split("/").map(() => ".."));
   }
 
-  skillDir(name: string): string {
-    return path.join(this.skillsDir, normalizeSkillName(name));
-  }
-
-  skillFile(name: string): string {
-    return path.join(this.skillDir(name), "SKILL.md");
-  }
+  private rel(file: string): string { return path.relative(this.root, file).split(path.sep).join("/"); }
+  private names(): string[] { return discoverDirs(this.root, this.rel(this.skillsDir)); }
 
   async read(inputName: string): Promise<StoredSkill | undefined> {
-    const name = normalizeSkillName(inputName);
-    const dir = this.skillDir(name);
-    const dirInfo = await lstatOptional(dir);
-    if (!dirInfo) return undefined;
-    if (!dirInfo.isDirectory()) throw new Error(`Not a regular skill directory: ${dir}`);
+    const name = normalizeSkillName(inputName), dir = path.join(this.skillsDir, name), filePath = path.join(dir, "SKILL.md");
+    await checkSourcePath(this.root, this.rel(dir), true);
+    const rawSkillMd = await optionalFile(filePath);
+    if (rawSkillMd === undefined) return;
+    const metadata = parseSkillMarkdown(rawSkillMd, filePath), files = await walkAttachments(dir);
+    return { ...metadata, name, dir, filePath, rawSkillMd, files, attachments: [...files.keys()].sort() };
+  }
 
-    const filePath = path.join(dir, "SKILL.md");
-    const fileInfo = await lstatOptional(filePath);
-    if (!fileInfo) return undefined;
-    if (!fileInfo.isFile()) throw new Error(`Not a regular SKILL.md file: ${filePath}`);
-
-    const rawSkillMd = await fs.readFile(filePath, "utf8");
-    const parsed = parseSkillMarkdown(rawSkillMd, name);
-    const files = await walkAttachments(dir);
-    return {
-      name,
-      description: parsed.description,
-      disableModelInvocation: parsed.disableModelInvocation,
-      instructions: parsed.instructions,
-      rawSkillMd,
-      dir,
-      filePath,
-      files,
-      attachments: [...files.keys()].sort(),
-    };
+  async *bundles(): AsyncGenerator<StoredSkill> {
+    for (const name of this.names()) {
+      const skill = await this.read(name);
+      if (skill) yield skill;
+    }
   }
 
   async list(): Promise<SkillSummary[]> {
-    const dirs = discoverSkillDirsSync(this.skillsDir);
-    const items: SkillSummary[] = [];
-    for (const { name } of dirs) {
-      const skill = await this.read(name);
-      if (skill) {
-        items.push({
-          name: skill.name,
-          description: skill.description,
-          disableModelInvocation: skill.disableModelInvocation,
-          dir: skill.dir,
-          filePath: skill.filePath,
-          attachments: skill.attachments,
-        });
-      }
+    const summaries: SkillSummary[] = [];
+    for await (const { rawSkillMd: _raw, instructions: _body, files: _files, ...summary } of this.bundles()) {
+      summaries.push(summary);
     }
-    return items.sort((a, b) => a.name.localeCompare(b.name));
+    return summaries;
   }
 
-  async count(): Promise<number> {
-    return (await this.list()).length;
-  }
+  async count(): Promise<number> { return this.names().length; }
 
-  private dataRootAndAncestors(): { root: string; ancestors: string[] } {
-    const parts = this.scopePrefix.split("/");
-    let root = this.scopeDir;
-    for (let i = 0; i < parts.length; i++) root = path.dirname(root);
-    return { root, ancestors: [...parts, "skills"] };
-  }
-
-  async planSave(input: SkillSaveInput): Promise<PlannedSkillWrite> {
-    const name = normalizeSkillName(input.name);
-    const description = checkDescription(input.description);
-    const instructions = checkInstructions(input.instructions);
+  async planSave(input: SkillSaveInput, privacyContext?: GlobalPrivacyContext) {
+    const name = normalizeSkillName(input.name), description = input.description.trim();
+    const instructions = input.instructions.replaceAll("\r\n", "\n").trim();
     const disableModelInvocation = input.disableModelInvocation === true;
-
-    const { root: dataRoot, ancestors } = this.dataRootAndAncestors();
-    await assertNoSymlinkAncestors(dataRoot, [...ancestors, name]);
-
-    const existing = await this.read(name);
-    const mode: "create" | "update" = existing ? "update" : "create";
-    if (mode === "create") {
-      const orphaned = await walkAttachments(this.skillDir(name));
-      if (orphaned.size) {
-        throw new Error(`Skill directory "${name}" has orphaned files without SKILL.md (${[...orphaned.keys()].sort().join(", ")}). Clean them before creating this skill.`);
-      }
-      if ((await this.count()) >= SKILL_LIMIT) {
-        throw new Error(`Skill limit reached (${SKILL_LIMIT} skills in ${this.scopePrefix}). Delete an obsolete skill before adding a new one.`);
-      }
+    if (!description || description.length > SKILL_MAX_DESCRIPTION_LENGTH || /[\r\n\u2028\u2029]/.test(description)) {
+      throw new Error(`Skill description must be a non-empty single line of at most ${SKILL_MAX_DESCRIPTION_LENGTH} characters.`);
     }
+    if (!instructions) throw new Error("Skill instructions cannot be empty.");
+    if (instructions.split("\n").length > SKILL_MAX_INSTRUCTIONS_LINES) throw new Error(`Skill instructions exceed ${SKILL_MAX_INSTRUCTIONS_LINES} lines.`);
+    checkText(description, "Skill description");
+    checkText(instructions, "Skill instructions");
 
-    const incoming = new Map<string, string>();
-    const incomingLower = new Map<string, string>();
+    const dir = path.join(this.skillsDir, name), filePath = path.join(dir, "SKILL.md"), existing = await this.read(name);
+    if (!existing) {
+      if ((await walkAttachments(dir)).size) throw new Error(`Skill directory "${name}" has orphaned files without SKILL.md. Clean them before creating this skill.`);
+      if (await this.count() >= SKILL_LIMIT) throw new Error(`Skill limit reached (${SKILL_LIMIT} skills in ${this.scopePrefix}).`);
+    }
+    const incoming = new Map<string, string>(), final = new Map(existing?.files);
     for (const item of input.files ?? []) {
-      const rel = normalizeAttachmentPath(item.path);
-      const lower = rel.toLowerCase();
-      if (incomingLower.has(lower)) {
-        throw new Error(`Duplicate or case-colliding attachment path in files: "${rel}" and "${incomingLower.get(lower)}".`);
-      }
-      checkTextNoBinary(item.content, `Attachment "${rel}"`);
-      const blocked = scanContent(item.content);
-      if (blocked) throw new Error(`Attachment "${rel}": ${blocked}`);
+      const rel = attachmentPath(item.path);
+      if (incoming.has(rel)) throw new Error(`Duplicate attachment path in files: "${rel}".`);
+      checkText(item.content, `Attachment "${rel}"`);
       incoming.set(rel, item.content);
-      incomingLower.set(lower, rel);
     }
-
-    const removeSet = new Set<string>();
-    for (const rawRemove of input.removeFiles ?? []) {
-      const rel = normalizeAttachmentPath(rawRemove);
-      if (incomingLower.has(rel.toLowerCase())) {
-        throw new Error(`Attachment "${rel}" cannot appear in both files and remove_files.`);
-      }
-      if (!existing?.files.has(rel)) {
-        throw new Error(`Cannot remove attachment "${rel}": it does not exist in skill "${name}".`);
-      }
-      removeSet.add(rel);
-    }
-
-    const finalMap = new Map<string, string>();
-    const finalLower = new Map<string, string>();
-    if (existing) {
-      for (const [rel, content] of existing.files) {
-        if (removeSet.has(rel)) continue;
-        finalMap.set(rel, content);
-        finalLower.set(rel.toLowerCase(), rel);
-      }
-    }
-    for (const [rel, content] of incoming) {
-      const lower = rel.toLowerCase();
-      const collision = finalLower.get(lower);
-      if (collision && collision !== rel) {
-        throw new Error(`Case-colliding attachment path "${rel}" conflicts with existing "${collision}".`);
-      }
-      finalMap.set(rel, content);
-      finalLower.set(lower, rel);
-    }
-
-    // Reject file-vs-directory prefix collisions (case-insensitive) across the final bundle.
-    for (const [relLower, relOrig] of finalLower) {
-      const parts = relLower.split("/");
-      for (let i = 1; i < parts.length; i++) {
-        const prefix = parts.slice(0, i).join("/");
-        const conflict = finalLower.get(prefix);
-        if (conflict) {
-          throw new Error(`Attachment path conflict: "${conflict}" cannot be both a file and a parent directory of "${relOrig}".`);
-        }
-      }
-    }
-
-    const skillMd = formatSkillMarkdown(name, description, instructions, disableModelInvocation);
-    const totalFiles = 1 + finalMap.size;
-    if (totalFiles > SKILL_MAX_FILES) {
-      throw new Error(`Skill "${name}" exceeds the ${SKILL_MAX_FILES}-file limit (${totalFiles} files including SKILL.md).`);
-    }
-
-    let totalBytes = Buffer.byteLength(skillMd, "utf8");
-    for (const content of finalMap.values()) totalBytes += Buffer.byteLength(content, "utf8");
-    if (totalBytes > SKILL_MAX_TOTAL_BYTES) {
-      throw new Error(`Skill "${name}" exceeds the ${SKILL_MAX_TOTAL_BYTES}-byte total size budget (${totalBytes} bytes).`);
-    }
-
-    const dir = this.skillDir(name);
-    const addedFiles: string[] = [];
-    const updatedFiles: string[] = [];
-    const removedFiles = [...removeSet].sort();
-    const batchWrites: BatchFileWrite[] = [];
+    // Use the union before removals: a file and a directory cannot swap names in one update.
+    checkSkillPathConflicts([...final.keys(), ...incoming.keys()]);
+    const removedFiles = [...new Set((input.removeFiles ?? []).map(attachmentPath))].sort();
+    const addedFiles: string[] = [], updatedFiles: string[] = [], batchWrites: BatchFileWrite[] = [];
+    const write = (rel: string, content: string | null) => batchWrites.push({ file: path.join(dir, rel), content });
     for (const rel of removedFiles) {
-      batchWrites.push({ file: path.join(dir, ...rel.split("/")), content: null });
+      if (incoming.has(rel)) throw new Error(`Attachment "${rel}" cannot appear in both files and remove_files.`);
+      if (!final.delete(rel)) throw new Error(`Cannot remove attachment "${rel}": it does not exist in skill "${name}".`);
+      write(rel, null);
     }
-    const skillMdChanged = !existing || existing.rawSkillMd !== skillMd;
-    if (skillMdChanged) {
-      batchWrites.push({ file: path.join(dir, "SKILL.md"), content: skillMd });
+    for (const rel of [...incoming.keys()].sort((a, b) => a.localeCompare(b))) {
+      const content = incoming.get(rel)!;
+      if (final.get(rel) === content) continue;
+      (final.has(rel) ? updatedFiles : addedFiles).push(rel);
+      final.set(rel, content);
+      write(rel, content);
     }
-    for (const [rel, content] of [...incoming.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      const prev = existing?.files.get(rel);
-      if (prev === undefined) {
-        addedFiles.push(rel);
-        batchWrites.push({ file: path.join(dir, ...rel.split("/")), content });
-      } else if (prev !== content) {
-        updatedFiles.push(rel);
-        batchWrites.push({ file: path.join(dir, ...rel.split("/")), content });
-      }
+    const manual = disableModelInvocation ? "disable-model-invocation: true\n" : "";
+    const skillMd = `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n${manual}---\n${instructions}\n`;
+    if (existing?.rawSkillMd !== skillMd) write("SKILL.md", skillMd);
+    if (final.size + 1 > SKILL_MAX_FILES) throw new Error(`Skill "${name}" exceeds the ${SKILL_MAX_FILES}-file limit (including SKILL.md).`);
+    const bytes = [...final.values()].reduce((sum, content) => sum + Buffer.byteLength(content), Buffer.byteLength(skillMd));
+    if (bytes > SKILL_MAX_TOTAL_BYTES) throw new Error(`Skill "${name}" exceeds the ${SKILL_MAX_TOTAL_BYTES}-byte total size budget (${bytes} bytes).`);
+    const attachments = [...final.keys()].sort((a, b) => a.localeCompare(b));
+    if (this.scopePrefix === "global") {
+      const files = attachments.map((rel) => ({ path: rel, content: final.get(rel)! }));
+      const gate = checkGlobalSkillPrivacyGate({ name, description, instructions, files }, privacyContext);
+      if (!gate.allowed) throw new Error(`Global skill privacy gate blocked "${name}": ${gate.reason}`);
     }
-
-    const finalAttachments: SkillFileInput[] = [...finalMap.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([rel, content]) => ({ path: rel, content }));
-
-    return {
-      mode,
-      name,
-      description,
-      disableModelInvocation,
-      instructions,
-      changed: batchWrites.length > 0,
-      skillMd,
-      addedFiles,
-      updatedFiles,
-      removedFiles,
-      finalAttachments,
-      batchWrites,
-    };
+    const mode = existing ? "update" as const : "create" as const;
+    return { name, description, disableModelInvocation, mode, dir, filePath, attachments, addedFiles, updatedFiles, removedFiles, batchWrites };
   }
 
-  async save(input: SkillSaveInput, options: SkillSaveOptions = {}): Promise<SkillSaveResult> {
-    const plan = await this.planSave(input);
-    if (options.isGlobal) {
-      const gate = checkGlobalSkillPrivacyGate({
-        name: plan.name,
-        description: plan.description,
-        instructions: plan.instructions,
-        files: plan.finalAttachments,
-      }, options.privacyContext);
-      if (!gate.allowed) throw new Error(`Global skill privacy gate blocked "${plan.name}": ${gate.reason}`);
-    }
-
-    const dir = this.skillDir(plan.name);
-    const filePath = path.join(dir, "SKILL.md");
-    if (!plan.changed) {
-      return {
-        status: "unchanged",
-        name: plan.name,
-        dir,
-        filePath,
-        addedFiles: [],
-        updatedFiles: [],
-        removedFiles: [],
-        attachments: plan.finalAttachments.map((f) => f.path),
-        disableModelInvocation: plan.disableModelInvocation,
-      };
-    }
-
-    let commitSha: string | undefined;
-    if (this.history && await this.history.enabled()) {
-      const action = plan.mode === "create" ? "create" : "update";
-      commitSha = await this.history.commitSkillBatch({
-        expectedHead: options.expectedHead,
-        journalFile: options.journalFile,
-        subject: `skill: ${action} ${this.scopePrefix}/skills/${plan.name}`,
+  private async mutate<T>(name: string, options: MutationOptions, run: (write: WriteBatch) => Promise<T>): Promise<T> {
+    const { history } = this;
+    const { signal, journalFile } = options;
+    if (history && await history.enabled()) {
+      const expectedHead = options.expectedHead ?? await history.head();
+      return run((action, files) => history.commitSkillBatch({
+        expectedHead, signal, journalFile, files, skillName: name,
         scopePrefix: this.scopePrefix,
-        skillName: plan.name,
-        files: plan.batchWrites,
-        signal: options.signal,
-      });
-      await cleanupEmptySkillDirs(dir, plan.removedFiles);
-    } else {
-      const { root: dataRoot, ancestors } = this.dataRootAndAncestors();
-      await assertNoSymlinkAncestors(dataRoot, [...ancestors, plan.name]);
-      await fs.mkdir(this.skillsDir, { recursive: true });
-      await withMarkdownMutationLock(path.join(this.skillsDir, `.lock-${plan.name}`), async () => {
-        await assertNoSymlinkAncestors(dataRoot, [...ancestors, plan.name]);
-        const removals = plan.batchWrites.filter((item) => item.content === null);
-        const writes = plan.batchWrites.filter((item) => item.content !== null);
-        const plannedRemovals = new Set(plan.removedFiles);
-        for (const item of writes) {
-          const rel = path.relative(dir, item.file).split(path.sep).join("/");
-          await checkSkillFilePath(dir, rel, plannedRemovals);
-        }
-        if (options.signal?.aborted) {
-          const err = new Error("Skill save aborted before writing.");
-          err.name = "AbortError";
-          throw err;
-        }
-        for (const item of removals) await fs.rm(item.file, { force: true });
-        if (plan.removedFiles.length) await cleanupEmptySkillDirs(dir, plan.removedFiles);
-        for (const item of writes) {
-          await fs.mkdir(path.dirname(item.file), { recursive: true });
-          await atomicWrite(item.file, item.content!);
-        }
-        await cleanupEmptySkillDirs(dir, plan.removedFiles);
-      });
+        subject: `skill: ${action} ${this.scopePrefix}/skills/${name}`,
+      }));
     }
 
-    return {
-      status: plan.mode === "create" ? "created" : "updated",
-      name: plan.name,
-      dir,
-      filePath,
-      commitSha,
-      addedFiles: plan.addedFiles,
-      updatedFiles: plan.updatedFiles,
-      removedFiles: plan.removedFiles,
-      attachments: plan.finalAttachments.map((f) => f.path),
-      disableModelInvocation: plan.disableModelInvocation,
-    };
-  }
-
-  async delete(inputName: string, options: SkillDeleteOptions = {}): Promise<SkillDeleteResult> {
-    const name = normalizeSkillName(inputName);
-    const { root: dataRoot, ancestors } = this.dataRootAndAncestors();
-    await assertNoSymlinkAncestors(dataRoot, [...ancestors, name]);
-    const existing = await this.read(name);
-    if (!existing) throw new Error(`Skill "${name}" not found in ${this.scopePrefix}.`);
-
-    const dir = existing.dir;
-    const allRel = ["SKILL.md", ...existing.attachments];
-    const batchWrites: BatchFileWrite[] = allRel.map((rel) => ({
-      file: path.join(dir, ...rel.split("/")),
-      content: null,
+    await checkSourcePath(this.root, this.rel(this.skillsDir), true);
+    await fs.mkdir(this.skillsDir, { recursive: true });
+    return withMarkdownMutationLock(path.join(this.skillsDir, `.lock-${name}`), () => run(async (_action, files) => {
+      for (const { file } of files) await checkSourcePath(this.root, this.rel(file));
+      if (signal?.aborted) throw Object.assign(new Error("Skill save aborted before writing."), { name: "AbortError" });
+      for (const { file, content } of files) await writeSourceFile(file, content);
+      const dir = path.join(this.skillsDir, name);
+      const removed = files.filter((f) => f.content === null).map((f) => path.relative(dir, f.file).split(path.sep).join("/"));
+      await cleanupEmptySkillDirs(dir, removed);
+      return undefined;
     }));
+  }
 
-    let commitSha: string | undefined;
-    if (this.history && await this.history.enabled()) {
-      commitSha = await this.history.commitSkillBatch({
-        expectedHead: options.expectedHead,
-        journalFile: options.journalFile,
-        subject: `skill: delete ${this.scopePrefix}/skills/${existing.name}`,
-        scopePrefix: this.scopePrefix,
-        skillName: existing.name,
-        files: batchWrites,
-      });
-      await cleanupEmptySkillDirs(dir, existing.attachments);
-    } else {
-      await withMarkdownMutationLock(path.join(this.skillsDir, `.lock-${existing.name}`), async () => {
-        await assertNoSymlinkAncestors(dataRoot, [...ancestors, existing.name]);
-        for (const item of batchWrites) await fs.rm(item.file, { force: true });
-        await cleanupEmptySkillDirs(dir, existing.attachments);
-      });
-    }
+  async save(input: SkillSaveInput, options: MutationOptions & { privacyContext?: GlobalPrivacyContext } = {}): Promise<SkillSaveResult> {
+    const name = normalizeSkillName(input.name);
+    // Plan again at write time so the privacy check includes the latest retained attachments.
+    return this.mutate(name, options, async (write) => {
+      const { mode, batchWrites, ...result } = await this.planSave(input, options.privacyContext);
+      if (!batchWrites.length) return { ...result, status: "unchanged" };
+      const commitSha = await write(mode, batchWrites);
+      return { ...result, status: mode === "create" ? "created" : "updated", commitSha };
+    });
+  }
 
-    return { name: existing.name, removedFiles: allRel, commitSha };
+  async delete(inputName: string, options: MutationOptions = {}) {
+    const name = normalizeSkillName(inputName);
+    return this.mutate(name, options, async (write) => {
+      const existing = await this.read(name);
+      if (!existing) throw new Error(`Skill "${name}" not found in ${this.scopePrefix}.`);
+      const removedFiles = ["SKILL.md", ...existing.attachments];
+      const files = removedFiles.map((rel) => ({ file: path.join(existing.dir, rel), content: null }));
+      const commitSha = await write("delete", files);
+      return { name, removedFiles, commitSha };
+    });
   }
 }

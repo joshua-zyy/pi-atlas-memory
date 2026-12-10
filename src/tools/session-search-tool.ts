@@ -2,8 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { DatabaseManager } from '../store/db.js';
 import { searchSessions, getIndexedMessageCount } from '../store/session-search.js';
-import { createSharedToolResultRenderer } from './shared-output-view.js';
-import { searchResultView } from './tool-result-views.js';
+import { createSharedToolResultRenderer, searchResultView } from './shared-output-view.js';
 
 interface SearchResult {
   success: boolean;

@@ -1,6 +1,6 @@
 import type { SkillSummary, StoredSkill } from "../store/skill-store.js";
 
-export interface SkillLearnPromptContext {
+interface SkillLearnPromptContext {
   hint?: string;
   forcedScope?: "project" | "global";
   forcedTrigger?: "progressive" | "manual";
@@ -30,7 +30,7 @@ export function buildSkillLearnPrompt(ctx: SkillLearnPromptContext): string {
     "- Write `description` in the third person, stating BOTH what the skill does and when to trigger it (up to 1024 chars).",
     "- Keep `SKILL.md` instructions direct, imperative, and concise (target <=200 lines, hard limit 500 lines). Include preconditions, concrete steps, verification criteria, and known pitfalls.",
     "- Decide whether a single `SKILL.md` is enough or whether bundled files under `scripts/`, `references/`, or `assets/` genuinely reduce error or bloat (at most 8 files and 64 KiB total, UTF-8 text only).",
-    "- When referencing bundled files inside `SKILL.md`, use Markdown links like `[helper](scripts/check.sh)` or standalone inline code spans like `` `references/guide.md` ``.",
+    "- In global `SKILL.md`, use exact links like `[helper](scripts/check.sh)` or single backticks like `` `references/guide.md` ``. Reference only direct children of attachment folders, without fragments or aliases.",
     "- When updating an existing skill, keep existing useful steps and omit unchanged attachments from `files` (they are preserved automatically); list obsolete attachments explicitly in `remove_files`.",
     "- Provide `recommended_scope` (`project` or `global`), `scope_reason`, `recommended_trigger` (`progressive` or `manual`), and `trigger_reason`. Prefer `manual` for high-side-effect or narrow workflows.",
     "- Do NOT edit files or run shell commands during this turn. You may use read-only tools if you need to inspect an exact file before calling `skill_save`.",

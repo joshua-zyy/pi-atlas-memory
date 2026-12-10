@@ -36,6 +36,25 @@ function checkSummary(summary: string): string {
   return summary.trim();
 }
 
+export async function optionalStat(file: string) {
+  try { return await fs.lstat(file); }
+  catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
+}
+
+export async function checkSourcePath(root: string, rel: string, directory = false): Promise<void> {
+  const parts = rel.split("/");
+  let cur = root;
+  for (const [i, part] of parts.entries()) {
+    cur = path.join(cur, part);
+    const info = await optionalStat(cur);
+    if (!info) return;
+    const expectsDirectory = directory || i < parts.length - 1;
+    if (expectsDirectory ? !info.isDirectory() : !info.isFile()) {
+      throw new Error(`Not a regular ${directory ? "directory ancestor" : "memory source"}: ${cur}`);
+    }
+  }
+}
+
 export async function optionalFile(file: string): Promise<string | undefined> {
   try {
     const stat = await fs.lstat(file);
@@ -55,6 +74,11 @@ export async function atomicWrite(file: string, text: string): Promise<void> {
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+}
+
+export async function writeSourceFile(file: string, content: string | null): Promise<void> {
+  if (content === null) await fs.rm(file, { force: true });
+  else { await fs.mkdir(path.dirname(file), { recursive: true }); await atomicWrite(file, content); }
 }
 
 function formatIndex(topics: Topic[]): string {

@@ -1,5 +1,14 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { MemoryHistory } from "../store/memory-history.js";
+
+export async function reloadAndNotify(ctx: ExtensionCommandContext, change: string, note = ""): Promise<void> {
+  try { await ctx.reload(); }
+  catch (err) {
+    ctx.ui.notify(`${change}, but reload failed (${String(err)}). Run /reload to refresh skills.${note}`, "warning");
+    return;
+  }
+  ctx.ui.notify(`${change} and reloaded skills.${note}`, "info");
+}
 
 export function registerMemoryHistoryCommands(pi: Pick<ExtensionAPI, "registerCommand">, history: MemoryHistory): void {
   pi.registerCommand("memory-history", {
@@ -27,17 +36,10 @@ export function registerMemoryHistoryCommands(pi: Pick<ExtensionAPI, "registerCo
           ctx.ui.notify(await history.list(), "info");
           return;
         }
-        const undone = await history.undoWithDetails(input);
-        if (undone.touchedSkills) {
-          try {
-            await ctx.reload();
-            ctx.ui.notify(`Undid memory commit ${undone.target} and reloaded skills. Dream cursors were not changed.`, "info");
-          } catch (reloadErr) {
-            ctx.ui.notify(`Undid memory commit ${undone.target}, but reload failed (${String(reloadErr)}). Run /reload to refresh skills.`, "warning");
-          }
-          return;
-        }
-        ctx.ui.notify(`Undid memory commit ${undone.target}. Dream cursors were not changed.`, "info");
+        const { target, touchedSkills } = await history.undoWithDetails(input);
+        const change = `Undid memory commit ${target}`;
+        if (touchedSkills) await reloadAndNotify(ctx, change, " Dream cursors were not changed.");
+        else ctx.ui.notify(`${change}. Dream cursors were not changed.`, "info");
       } catch (err) { ctx.ui.notify(String(err), "error"); }
     },
   });

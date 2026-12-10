@@ -3,11 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { AtomicLockCoordinator, type AtomicLockLease } from "./atomic-lock-coordinator.js";
 import { canonicalStoragePathSync } from "./canonical-storage-path.js";
 
-export async function canonicalMarkdownIdentity(filePath: string): Promise<string> {
-  return canonicalStoragePathSync(filePath);
-}
-
-export async function acquireMarkdownMutationLock(filePath: string): Promise<AtomicLockLease> {
+async function acquireMarkdownMutationLock(filePath: string): Promise<AtomicLockLease> {
   const identity = canonicalStoragePathSync(filePath);
   const coordinator = AtomicLockCoordinator.shared(path.join(path.dirname(identity), ".pi-claude-locks.sqlite"));
   const lockKey = `mutation:${identity}`;

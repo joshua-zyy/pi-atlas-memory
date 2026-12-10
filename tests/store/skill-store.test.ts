@@ -46,7 +46,7 @@ test("SkillStore creates, updates incrementally, deletes, and integrates cleanly
       { path: "scripts/check.sh", content: "#!/usr/bin/env bash\necho ok\n" },
       { path: "references/checklist.md", content: "- Verify tests pass\n" },
     ],
-  }, { isGlobal: true, privacyContext: PRIVACY_CTX });
+  }, { privacyContext: PRIVACY_CTX });
   assert.equal(createdGlobal.status, "created");
   assert.deepEqual(createdGlobal.addedFiles, ["references/checklist.md", "scripts/check.sh"]);
 
@@ -55,7 +55,7 @@ test("SkillStore creates, updates incrementally, deletes, and integrates cleanly
     description: "Clear local caches safely. Use only when explicitly requested.",
     instructions: "# Wipe Cache\n\nConfirm before removing cache folders.\n",
     disableModelInvocation: true,
-  }, { isGlobal: true, privacyContext: PRIVACY_CTX });
+  }, { privacyContext: PRIVACY_CTX });
 
   // Verify Pi's native loadSkills loads both with zero diagnostics.
   const discovered1 = discoverScopedSkillPathsSync(dataRoot, projectId);
@@ -85,7 +85,7 @@ test("SkillStore creates, updates incrementally, deletes, and integrates cleanly
     description: "Run release checks and prepare a clean npm release. Use when cutting a release.",
     instructions: "# Release Flow\n\nRun [checker](scripts/check.sh) before tagging.\n",
     removeFiles: ["references/checklist.md"],
-  }, { isGlobal: true, privacyContext: PRIVACY_CTX });
+  }, { privacyContext: PRIVACY_CTX });
   assert.equal(updated.status, "updated");
   assert.deepEqual(updated.removedFiles, ["references/checklist.md"]);
   assert.deepEqual(updated.attachments, ["scripts/check.sh"]);
@@ -95,7 +95,7 @@ test("SkillStore creates, updates incrementally, deletes, and integrates cleanly
     name: "release-flow",
     description: "Run release checks and prepare a clean npm release. Use when cutting a release.",
     instructions: "# Release Flow\n\nRun [checker](scripts/check.sh) before tagging.\n",
-  }, { isGlobal: true, privacyContext: PRIVACY_CTX });
+  }, { privacyContext: PRIVACY_CTX });
   assert.equal(noop.status, "unchanged");
 
   // Deleting project override causes global skill to reappear cleanly.
@@ -104,6 +104,7 @@ test("SkillStore creates, updates incrementally, deletes, and integrates cleanly
   const loaded3 = loadSkills({ cwd: root, agentDir: path.join(root, "agent"), skillPaths: discovered3, includeDefaults: false });
   assert.deepEqual(loaded3.diagnostics, []);
   assert.match(loaded3.skills.find((s) => s.name === "release-flow")!.filePath, /global/);
+  await assert.rejects(fs.access(path.join(dataRoot, ".git")), { code: "ENOENT" });
 });
 
 test("SkillStore enforces naming, path whitelist, case-collision, budget, and no-binary guards", async (t) => {
@@ -125,7 +126,7 @@ test("SkillStore enforces naming, path whitelist, case-collision, budget, and no
       { path: "scripts/Run.sh", content: "a" },
       { path: "scripts/run.sh", content: "b" },
     ],
-  }), /case-colliding/);
+  }), /case-colliding/i);
 
   // Exceeding max file count (SKILL.md + 8 attachments = 9 > 8).
   await assert.rejects(() => store.save({
@@ -197,26 +198,9 @@ test("SkillStore enforces naming, path whitelist, case-collision, budget, and no
   await fs.symlink(externalDir, symlinkProj, process.platform === "win32" ? "junction" : "dir");
   assert.deepEqual(discoverScopedSkillPathsSync(root, "linked-proj-12345678"), []);
   const linkedStore = new SkillStore(symlinkProj, undefined, "projects/linked-proj-12345678");
-  await assert.rejects(() => linkedStore.save({ name: "new-skill", description: "Desc", instructions: "Body" }), /Not a regular skill directory ancestor/);
-  await assert.rejects(() => linkedStore.delete("ext-skill"), /Not a regular skill directory ancestor/);
+  await assert.rejects(() => linkedStore.save({ name: "new-skill", description: "Desc", instructions: "Body" }), /Not a regular directory ancestor/);
+  await assert.rejects(() => linkedStore.delete("ext-skill"), /Not a regular directory ancestor/);
   assert.ok(await fs.readFile(path.join(externalDir, "skills", "ext-skill", "SKILL.md"), "utf8"));
-
-  // Replacing a file attachment with a directory attachment (delete old file + add nested file) succeeds cleanly.
-  await store.save({
-    name: "file-to-dir",
-    description: "Replace file with dir.",
-    instructions: "v1\n",
-    files: [{ path: "assets/sample", content: "old file" }],
-  });
-  const replaced = await store.save({
-    name: "file-to-dir",
-    description: "Replace file with dir.",
-    instructions: "v2\n",
-    removeFiles: ["assets/sample"],
-    files: [{ path: "assets/sample/example.txt", content: "new nested" }],
-  });
-  assert.equal(replaced.status, "updated");
-  assert.deepEqual(replaced.attachments, ["assets/sample/example.txt"]);
 
   // Enforces 30-skill scope limit.
   const existingCount = await store.count();
@@ -226,36 +210,27 @@ test("SkillStore enforces naming, path whitelist, case-collision, budget, and no
   await assert.rejects(() => store.save({ name: "skill-overflow", description: "Desc", instructions: "Body" }), /Skill limit reached/);
 });
 
-test("SkillStore only replaces a directory with a file if all its files are removed without history", async (t) => {
+test("SkillStore refuses directory targets before changing files and preserves hidden user files", async (t) => {
   const root = await tempRoot(t);
   const store = new SkillStore(path.join(root, "global"));
-  const source = { name: "replace-directory", description: "Replace an attachment directory." };
-  const created = await store.save({
-    ...source,
-    instructions: "v1",
-    files: [{ path: "assets/sample/old.txt", content: "old" }],
-  });
-  const before = await fs.readFile(created.filePath, "utf8");
-  const sample = path.join(created.dir, "assets", "sample");
-  const keep = path.join(sample, ".gitkeep");
+  const source = { name: "directory-target", description: "Edit attachments." };
+  const saved = await store.save({ ...source, instructions: "v1", files: [{ path: "assets/old.txt", content: "old" }] });
+  const before = await fs.readFile(saved.filePath, "utf8");
+  const sample = path.join(saved.dir, "assets", "sample"), keep = path.join(sample, ".gitkeep");
+  await fs.mkdir(sample);
   await fs.writeFile(keep, "unmanaged");
 
-  const update = {
-    ...source,
-    instructions: "v2",
-    removeFiles: ["assets/sample/old.txt"],
-    files: [{ path: "assets/sample", content: "new" }],
-  };
-  await assert.rejects(() => store.save(update), /unmanaged.*\.gitkeep/i);
-  assert.equal(await fs.readFile(created.filePath, "utf8"), before);
-  assert.equal(await fs.readFile(path.join(sample, "old.txt"), "utf8"), "old");
+  await assert.rejects(() => store.save({
+    ...source, instructions: "v2", removeFiles: ["assets/old.txt"], files: [{ path: "assets/old.txt/new.txt", content: "new" }],
+  }), /cannot be both a file and a parent directory/);
+  await assert.rejects(() => store.save({
+    ...source, instructions: "v2", removeFiles: ["assets/old.txt"], files: [{ path: "assets/sample", content: "new" }],
+  }), /Not a regular memory source/);
+  assert.equal(await fs.readFile(saved.filePath, "utf8"), before);
+  assert.equal(await fs.readFile(path.join(saved.dir, "assets", "old.txt"), "utf8"), "old");
+  await store.delete(source.name);
+  await assert.rejects(fs.access(saved.filePath), { code: "ENOENT" });
   assert.equal(await fs.readFile(keep, "utf8"), "unmanaged");
-
-  await fs.unlink(keep);
-  const updated = await store.save(update);
-  assert.deepEqual(updated.attachments, ["assets/sample"]);
-  assert.equal(await fs.readFile(sample, "utf8"), "new");
-  assert.equal((await store.read(source.name))?.instructions, "v2\n");
 });
 
 test("SkillStore leaves files untouched when aborted during non-Git path preflight", async (t) => {
@@ -288,243 +263,82 @@ test("SkillStore leaves files untouched when aborted during non-Git path preflig
   await assert.rejects(fs.access(newFile), { code: "ENOENT" });
 });
 
-test("global skill privacy gate allows proven in-bundle refs while still blocking repo paths, secrets, and legacy leaks", async (t) => {
-  const root = await tempRoot(t);
-  const globalStore = new SkillStore(path.join(root, "global"), undefined, "global");
-
-  // Clean global skill with proven in-bundle markdown link and inline backtick ref -> allowed.
-  const ok = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Follow [guide](references/guide.md) and run `scripts/lint.sh`.\n",
+test("global skill privacy gate only exempts exact, plain SKILL.md references", async (t) => {
+  const candidate = {
+    name: "lint-workflow", description: "Run lint checks before committing.",
     files: [
-      { path: "references/guide.md", content: "Check exit codes carefully.\n" },
+      { path: "references/guide.md", content: "Check exit codes carefully." },
       { path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" },
+      { path: "assets/nested/sample", content: "example" },
     ],
-  }, PRIVACY_CTX);
-  assert.deepEqual(ok, { allowed: true });
+  };
+  const link = "[helper](scripts/lint.sh)";
+  for (const instructions of [
+    "Run [helper](scripts/lint.sh) and read `references/guide.md`.",
+    'Run [helper](scripts/lint.sh "Check the exit code").',
+    "Literal unmatched ``\n\nRun [helper](scripts/lint.sh).",
+    "~~~\nNo pathname in this example.\n~~~\nRun [helper](scripts/lint.sh).",
+    "<pre>Sample text.</pre>\nRun [helper](scripts/lint.sh).",
+  ]) assert.deepEqual(checkGlobalSkillPrivacyGate({ ...candidate, instructions }, PRIVACY_CTX), { allowed: true });
 
-  // Same SKILL.md with BOTH a valid bundle link AND a private repo path -> MUST BE BLOCKED.
-  const mixed = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Run [helper](scripts/lint.sh) and inspect `src/internal.ts`.\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(mixed.allowed, false);
-
-  // Shell command path inside script body referencing repo file -> MUST BE BLOCKED.
-  const scriptLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Run [helper](scripts/lint.sh).\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\ncat src/secret-config.ts\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(scriptLeak.allowed, false);
-
-  // Link title containing private repo path must STILL BE BLOCKED even when link target is a bundled file.
-  const linkTitleLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: 'Run [helper](scripts/lint.sh "src/internal.ts").\n',
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(linkTitleLeak.allowed, false);
-
-  // Fenced code block backtick ref must NOT be exempted as prose Markdown reference.
-  const fencedLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "```sh\n`scripts/lint.sh`\n```\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(fencedLeak.allowed, false);
-
-  // Backtick containing `#` + private path or link fragment containing `/` must STILL BE BLOCKED.
-  const backtickHashLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Inspect `scripts/lint.sh# src/internal.ts`.\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(backtickHashLeak.allowed, false);
-
-  const linkFragLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Inspect [helper](scripts/lint.sh#src/internal.ts).\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(linkFragLeak.allowed, false);
-
-  // Link syntax inside inline code span or blockquoted fence must NOT be exempted.
-  const inlineCodeLinkLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Example: `[helper](scripts/lint.sh)`.\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(inlineCodeLinkLeak.allowed, false);
-
-  for (const [instructions, allowed] of [
-    ["Example: ``[helper](scripts/lint.sh)``.\n", false],
-    ["``[helper](scripts/lint.sh)\n``\n", false],
-    ["Example: ``\r\n[helper](scripts/lint.sh)``.\r\n", false],
-    ["Example: ``\nscripts/lint.sh\n``.\n", false],
-    ["Unmatched ``\n\nRun [helper](scripts/lint.sh).\n", true],
-    ["Unmatched ``\n\nRun [helper](scripts/lint.sh). ``\n", false],
-    ["    [helper](scripts/lint.sh)\n", false],
-    ["Example: ```[helper](scripts/lint.sh)```.\n", false],
-    ["Example: `` `[helper](scripts/lint.sh)` ``.\n", false],
-    ["Run `` scripts/lint.sh ``.\n", true],
-    ["```scripts/lint.sh```\n", true],
-    ["Run ` scripts/lint.sh`.\n", false],
-    ["Run ``  scripts/lint.sh  ``.\n", false],
-    ["Unmatched `` then run [helper](scripts/lint.sh).\n", false],
-  ] as const) {
-    await t.test(instructions.trim(), () => {
-      const result = checkGlobalSkillPrivacyGate({
-        name: "lint-workflow",
-        description: "Run structured lint checks before committing.",
-        instructions,
-        files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-      }, PRIVACY_CTX);
-      assert.equal(result.allowed, allowed);
-    });
+  for (const [label, instructions] of [
+    ["mixed repo paths", "Run [helper](scripts/lint.sh) and inspect `src/internal.ts`."],
+    ["private link title", "Run [helper](scripts/lint.sh \"inspect src/internal.ts\")."],
+    ["single-quoted title", "Run [helper](scripts/lint.sh 'check results')."],
+    ["invalid link title", "Run [helper](scripts/lint.sh not a title)."],
+    ["path in another link's title", "[news](https://example.test \"Example: [helper](scripts/lint.sh)\")"],
+    ["image title with link example", "![Diagram](diagram.png \"See [helper](scripts/lint.sh)\")"],
+    ["image target", "![helper](scripts/lint.sh)"],
+    ["reference definition", "[example]: https://example.test \"See [helper](scripts/lint.sh)\""],
+    ["partial link spanning lines", "[news](https://example.test \"Example:\n[helper](scripts/lint.sh)\n\")"],
+    ["bare link suffix", "Plain text ](scripts/lint.sh)"],
+    ["escaped label", "\\[helper](scripts/lint.sh)"],
+    ["angle-wrapped destination", "Run [helper](<scripts/lint.sh>)."],
+    ["unpaired angle bracket", "Run [helper](scripts/lint.sh>)."],
+    ["link fragment", "Run [helper](scripts/lint.sh#src/internal.ts)."],
+    ["simple fragment", "Run [helper](scripts/lint.sh#example)."],
+    ["backtick fragment", "Inspect `scripts/lint.sh# src/internal.ts`."],
+    ["unbundled path", "Run [helper](scripts/deploy-prod.sh)."],
+    ["nested attachment", "Read [sample](assets/nested/sample)."],
+    ["code around link", "Example: `[helper](scripts/lint.sh)`"],
+    ["double backtick code", "Example: ``[helper](scripts/lint.sh)``"],
+    ["triple backtick code", "Example: ```[helper](scripts/lint.sh)```"],
+    ["multiline code", "``[helper](scripts/lint.sh)\n``"],
+    ["CRLF in code", "``\r\n[helper](scripts/lint.sh)``"],
+    ["multiline code with indented continuation", "Example: ``[helper](scripts/lint.sh)\n    as text``"],
+    ["multiline path", "``\nscripts/lint.sh\n``"],
+    ["nested delimiters", "`` `[helper](scripts/lint.sh)` ``"],
+    ["multiple ticks around a bundle path", "``scripts/lint.sh``"],
+    ["spaces around a bundle path", "` scripts/lint.sh `"],
+    ["unmatched tick in same paragraph", "Example `\nRun [helper](scripts/lint.sh)."],
+    ["escaped tick in same paragraph", "Literal \\`\nRun [helper](scripts/lint.sh)."],
+    ["escaped tick and valid link on one line", "Literal \\` and [helper](scripts/lint.sh)."],
+    ["lazy quoted code", "> Example: ``[helper](scripts/lint.sh)\nas text``"],
+    ["indented code", "# Commands\n    [helper](scripts/lint.sh)"],
+    ["tab-indented code", "\t[helper](scripts/lint.sh)"],
+    ["mixed indentation", " \t[helper](scripts/lint.sh)"],
+    ["after a thematic break", "---\n    [helper](scripts/lint.sh)"],
+    ["regular fence", "```sh\n[helper](scripts/lint.sh)\n```"],
+    ["quoted fence", "> ```sh\n> [helper](scripts/lint.sh)\n> ```"],
+    ["unquoted fence after an open quote", "> ```\n> Example.\n```\n[helper](scripts/lint.sh)\n```"],
+    ["list fence", "- item\n  ~~~sh\n  [helper](scripts/lint.sh)\n  ~~~"],
+    ["HTML pre block", "<pre class=\"sample\">\n[helper](scripts/lint.sh)\n</pre>"],
+    ["HTML comment block", "<!--\n\n[helper](scripts/lint.sh)\n-->"],
+    ["HTML comment after a literal closer", "--> <!--\n[helper](scripts/lint.sh)\n-->"],
+    ["line with HTML", "<span>Example</span> [helper](scripts/lint.sh)"],
+    ["quoted HTML then indented code", "> <!-- example -->\n    [helper](scripts/lint.sh)"],
+  ]) {
+    await t.test(label, () => assert.equal(checkGlobalSkillPrivacyGate({ ...candidate, instructions }, PRIVACY_CTX).allowed, false));
   }
+  for (const file of [
+    { path: "scripts/task.sh", content: "cat src/secret-config.ts" },
+    { path: "references/example.md", content: `Read ${link} (relative to this attachment).` },
+  ]) assert.equal(checkGlobalSkillPrivacyGate({ ...candidate, instructions: `Run ${link}.`, files: [...candidate.files, file] }, PRIVACY_CTX).allowed, false);
+});
 
-  const quotedFenceLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "> ```sh\n> `scripts/lint.sh`\n> ```\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(quotedFenceLeak.allowed, false);
-
-  const indentedContinuationCodeLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Example: ``[helper](scripts/lint.sh)\n    as plain text``.\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(indentedContinuationCodeLeak.allowed, false);
-
-  const headingThenIndentedCodeLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "# Commands\n    [helper](scripts/lint.sh)\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(headingThenIndentedCodeLeak.allowed, false);
-
-  const lazyQuoteCodeLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "> Example: ``[helper](scripts/lint.sh)\nas plain text``.\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(lazyQuoteCodeLeak.allowed, false);
-
-  const quotedHtmlThenIndentedCodeLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "> <!-- example -->\n    [helper](scripts/lint.sh)\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(quotedHtmlThenIndentedCodeLeak.allowed, false);
-
-  const unclosedHeadingBacktickLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "# Example `\nThen `[helper](scripts/lint.sh)`.\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(unclosedHeadingBacktickLeak.allowed, false);
-
-  const preBlockLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "<pre>\n[helper](scripts/lint.sh)\n</pre>\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(preBlockLeak.allowed, false);
-
-  const listFenceLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "- item\n  ```sh\n  [helper](scripts/lint.sh)\n  ```\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(listFenceLeak.allowed, false);
-
-  const bareParenLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Plain text ](scripts/lint.sh)\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(bareParenLeak.allowed, false);
-
-  const escapedBracketLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Plain text \\[helper](scripts/lint.sh)\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(escapedBracketLeak.allowed, false);
-
-  const invalidLinkTailLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Run [helper](scripts/lint.sh not a title).\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(invalidLinkTailLeak.allowed, false);
-
-  const unpairedAngleLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Run [helper](scripts/lint.sh>).\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(unpairedAngleLeak.allowed, false);
-
-  const imageTitleLinkLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: '![Diagram](diagram.png "See [a](scripts/lint.sh) and [b](scripts/lint.sh)")\n',
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(imageTitleLinkLeak.allowed, false);
-
-  const refAttachmentRootPathLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Read [guide](references/guide.md).\n",
-    files: [
-      { path: "references/guide.md", content: "See [helper](scripts/lint.sh) which does not exist under references/.\n" },
-      { path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" },
-    ],
-  }, PRIVACY_CTX);
-  assert.equal(refAttachmentRootPathLeak.allowed, false);
-
-  const thematicThenIndentedCodeLeak = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "---\n    [helper](scripts/lint.sh)\n",
-    files: [{ path: "scripts/lint.sh", content: "#!/usr/bin/env bash\necho clean\n" }],
-  }, PRIVACY_CTX);
-  assert.equal(thematicThenIndentedCodeLeak.allowed, false);
-
-  // Reference to a non-existent scripts/ file (not in bundle!) -> MUST BE BLOCKED.
-  const unbundledRef = checkGlobalSkillPrivacyGate({
-    name: "lint-workflow",
-    description: "Run structured lint checks before committing.",
-    instructions: "Run [repo script](scripts/deploy-prod.sh).\n",
-    files: [],
-  }, PRIVACY_CTX);
-  assert.equal(unbundledRef.allowed, false);
-
+test("global updates scan kept attachments even for manual-only skills", async (t) => {
+  const root = await tempRoot(t);
+  const globalStore = new SkillStore(path.join(root, "global"));
   // Preserved old attachment containing private info is caught during global update (even for manual-only!).
   await globalStore.save({
     name: "legacy-skill",
@@ -539,5 +353,5 @@ test("global skill privacy gate allows proven in-bundle refs while still blockin
     description: "Updated manual-only skill.",
     instructions: "Run [helper](scripts/run.sh).\n",
     disableModelInvocation: true,
-  }, { isGlobal: true, privacyContext: PRIVACY_CTX }), /privacy gate blocked/i);
+  }, { privacyContext: PRIVACY_CTX }), /privacy gate blocked/i);
 });

@@ -458,11 +458,10 @@ test("/memory-learn --list, --delete, /memory-check skill refs, and /memory-stat
     "skills/build-check/SKILL.md: npm run missing-script — not found in the current checkout",
   ]);
 
-  await h.globalStore.save({
-    name: "global-broken",
-    description: "Global skill with broken bundle link.",
-    instructions: "Read [gone](references/gone.md).\n",
-  });
+  // Simulate a pre-existing hand-written skill; a learning save must reject the broken global reference.
+  const brokenDir = path.join(f.dataRoot, "global", "skills", "global-broken");
+  await fs.mkdir(brokenDir, { recursive: true });
+  await fs.writeFile(path.join(brokenDir, "SKILL.md"), "---\nname: global-broken\ndescription: Global skill with broken bundle link.\n---\nRead [gone](references/gone.md).\n");
 
   // /memory-check command combines topic + project skill + global skill bundle checks.
   let checkHandler!: Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];

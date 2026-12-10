@@ -2,21 +2,23 @@ import { measureLifecycleSync } from '../lifecycle-timing.js';
 import type { DatabaseManager } from '../store/db.js';
 import { indexChangedSessions, needsBackfill, touchBackfillTimestamp, type BulkIndexResult } from '../store/session-indexer.js';
 
-export const SESSION_BACKFILL_SHUTDOWN_TIMEOUT_MS = 5000;
-export const SESSION_BACKFILL_MAX_FILES = 50;
+const SESSION_BACKFILL_MAX_FILES = 50;
 
 type NotifyLevel = 'info' | 'warning' | 'error';
 type NotifyFn = (message: string, level: NotifyLevel) => void;
 export interface SessionBackfillState { inProgress: boolean; promise: Promise<void> | null; }
-export const sessionBackfillState: SessionBackfillState = { inProgress: false, promise: null };
+const sessionBackfillState: SessionBackfillState = { inProgress: false, promise: null };
 
-export interface ScheduleSessionBackfillOptions {
+interface ScheduleSessionBackfillOptions {
   notify?: NotifyFn; state?: SessionBackfillState; setTimeoutFn?: (cb: () => void, ms: number) => unknown;
   needsBackfillFn?: typeof needsBackfill; indexSessionsFn?: typeof indexChangedSessions;
   maxFilesToIndex?: number; sessionIndexExclude?: string[]; touchBackfillTimestampFn?: typeof touchBackfillTimestamp; retentionCutoffMs?: number;
 }
 
-const notifySafe = (notify: NotifyFn | undefined, msg: string, level: NotifyLevel) => { try { notify?.(msg, level); } catch {} };
+const notifySafe = (notify: NotifyFn | undefined, msg: string, level: NotifyLevel) => {
+  try { notify?.(msg, level); }
+  catch { /* UI notification errors must not interrupt the backfill. */ }
+};
 const formatResult = (r: BulkIndexResult) =>
   `🧠 Session backfill complete: ${r.sessionsIndexed} indexed, ${r.sessionsSkipped} skipped, ${r.messagesIndexed} messages${r.errors.length ? ` (${r.errors.length} file error${r.errors.length === 1 ? '' : 's'})` : ''}${(r.nonSessionSkipped ?? 0) > 0 ? ` (${r.nonSessionSkipped} non-session files skipped)` : ''}${r.reachedLimit ? ' (startup limit reached)' : ''}.`;
 
