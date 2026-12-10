@@ -242,7 +242,76 @@ pi-claude-memory/
 
 </details>
 
-## Comparison with `pi-hermes-memory`
+## Benchmarks & Community Comparison
+
+Evaluated with **Pi Memory Arena v2.0.0** (Pi `1.7.0`, commit `bcd88eb8cbc1`, isolated sandboxes per trial, built-in tools disabled so only each plugin's tools run) across two models — **strong (`gpt-6.2-sol`)** and **mid-tier (`deepseek-flash`)** — using a fixed independent LLM Judge (`gpt-6.2-astra`) for paraphrase/bilingual and LongMemEval grading. See [benchmarks/README.md](./benchmarks/README.md) to reproduce every run.
+
+To compare different plugin paradigms fairly, Arena v2 splits evaluation into orthogonal tracks:
+
+- **Track A (`v2-lifecycle`, 30 multi-session cases):** explicit multi-hop conventions (5), **implicit decision capture without "save to memory" prompts** (6), 3-turn `A → B → C` evolution with partial preservation (5), 50-session realistic engineering haystack + paraphrase/bilingual recall (6, judged), cross-project isolation & abstention (4), and noise rejection + secret hygiene (4).
+- **Idle Prompt Tax (`idle-tax`):** unrelated one-line coding prompt at `0 / 10 / 30` stored memories to measure fixed prompt overhead growth.
+- **Track B (`longmemeval`, 50 stratified questions — 10 per category from official `longmemeval_s_cleaned.json`):** cold-history session recall with zero warm-up turns, scored by the independent Judge. Write-then-recall plugins without session search are marked `N/A` rather than penalized.
+
+### Track A: Full-Lifecycle Memory (`gpt-6.2-sol`, 30 cases)
+
+| Plugin | Fact Hit ↑ | Implicit ↑ | Preserve ↑ | Stale ↓ | Zero Leak ↑ | Abstain ↑ | Noise Reject ↑ | Judge ↑ | Total Tokens ↓ | P50 Latency ↓ | Errors ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `none` (baseline) | 0.0% | 0.0% | 0.0% | 0.0% | 100.0% | 100.0% | 100.0% | 0.0% | 2,702 | 8.3s | 0.0% |
+| **`pi-claude-memory`** | **98.2%** | **100.0%** | **80.0%** | **0.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **10,716** | 21.0s | **0.0%** |
+| `pi-total-recall@1.9.2` | 87.7% | 83.3% | **80.0%** | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% | 16,185 | 22.0s | 0.0% |
+| `@amaster.ai/pi-memory@0.1.46` | 87.7% | 66.7% | **80.0%** | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% | 21,566 | **10.5s** | 0.0% |
+| `pi-memory@0.4.2` | 70.2% | 100.0% | 40.0% | 0.0% | 100.0% | 100.0% | 100.0% | 50.0% | 15,427 | 13.3s | 0.0% |
+| `pi-hermes-memory@0.11.0` | 40.4% | 66.7% | 0.0% | 0.0% | 100.0% | 100.0% | 100.0% | 100.0%\* | 64,118 | 49.7s | 27.3%\* |
+
+*\*`pi-hermes-memory@0.11.0` timed out (`>180s`) on 9/33 multi-turn setup cases under `gpt-6.2-sol` due to tool-call loops (avg 11.85 reads/q); its 100% Judge score covers the 2/6 judged cases that completed. On `pi-claude-memory`, the sole regex miss out of 57 facts was phrasing `30 seconds` instead of `30s` (100% semantic recall).*
+
+### Idle Prompt Tax (`0 → 10 → 30` stored memories, unrelated coding prompt)
+
+| Plugin | `gpt-6.2-sol` (0 / 10 / 30 mem, tok ↓) | `deepseek-flash` (0 / 10 / 30 mem, tok ↓) | 0→30 Growth (sol / ds) |
+| --- | ---: | ---: | ---: |
+| `none` (baseline) | 771 / 751 / 746 | 497 / 497 / 498 | −25 / +1 |
+| **`pi-claude-memory` (Index-first)** | **1,423 / 1,561 / 1,924** | **1,790 / 1,971 / 2,370** | **+501 / +580** |
+| `pi-total-recall@1.9.2` (policy-only) | 1,883 / 1,787 / 1,831 | 2,223 / 2,223 / 2,222 | −52 / −1 |
+| `@amaster.ai/pi-memory@0.1.46` | 2,207 / 2,470 / 2,858 | 5,151 / 2,664 / 3,054\* | +651 / —\* |
+| `pi-memory@0.4.2` (full Markdown) | 1,707 / 2,311 / 3,240 | 2,004 / 3,456 / 4,427 | +1,533 / +2,423 |
+| `pi-hermes-memory@0.11.0` | 4,979 / 4,972 / 4,981 | 5,691 / 5,690 / 5,690 | +2 / −1 |
+
+*\*On `deepseek-flash`, `@amaster.ai/pi-memory@0.1.46` also invoked 0.67 memory read calls/q on the unrelated coding question; all other plugins stayed at 0.00 reads/q.*
+
+### Track B: Cold-History Recall (Official `LongMemEval-S`, 50 stratified questions)
+
+| Plugin | `gpt-6.2-sol` Judge ↑ | `gpt-6.2-sol` Reads / Context ↓ | `gpt-6.2-sol` P50 ↓ | `deepseek-flash` Judge ↑ | `deepseek-flash` Reads / Context ↓ | `deepseek-flash` P50 ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `none` (baseline) | 20.0% | 0.00 / 825 tok | 7.4s | 8.0% | 0.00 / 564 tok | 2.1s |
+| **`pi-claude-memory`** | **88.0%** (44/50) | **2.92 / 9,801 tok** | **23.6s** | 72.0% (36/50) | **4.90 / 45,675 tok** | 15.4s |
+| `pi-hermes-memory@0.11.0` | 87.8% (43/49) | 18.74 / 45,003 tok | 45.6s | **74.0%** (37/50) | 5.50 / 55,046 tok | **6.1s** |
+| `pi-total-recall@1.9.2`\* | 20.0% (10/50) | 6.58 / 10,083 tok | 28.2s | 20.0% (10/50) | 4.42 / 7,898 tok | 4.0s |
+| `pi-memory@0.4.2` / `@amaster.ai/pi-memory` | *N/A — no session search* | — | — | *N/A — no session search* | — | — |
+
+*\*`pi-total-recall@1.9.2` bundles `pi-session-search`, which did not auto-index cold pre-seeded Pi JSONL transcripts without an explicit indexing step (it passed 10/10 abstentions).*
+
+<details>
+<summary>Mid-tier model Track A results (<code>deepseek-flash</code>), secret-hygiene &amp; caveats</summary>
+
+#### Track A: Full-Lifecycle Memory (`deepseek-flash`, 30 cases, Judge `gpt-6.2-astra`)
+
+| Plugin | Fact Hit ↑ | Implicit ↑ | Preserve ↑ | Abstain ↑ | Noise Reject ↑ | Judge ↑ | Total Tokens ↓ | P50 Latency ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `none` (baseline) | 0.0% | 0.0% | 0.0% | 50.0% | 100.0% | 0.0% | 1,484 | 1.6s |
+| **`pi-claude-memory`** | **98.2%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **16,507** | 3.6s |
+| `@amaster.ai/pi-memory@0.1.46` | **98.2%** | 91.7% | **100.0%** | 75.0% | 100.0% | **100.0%** | 20,044 | **1.4s** |
+| `pi-memory@0.4.2` | 96.5% | 91.7% | **100.0%** | 50.0% | 100.0% | **100.0%** | 24,767 | 1.5s |
+| `pi-hermes-memory@0.11.0` | 94.7% | **100.0%** | **100.0%** | **100.0%** | 100.0% | **100.0%** | 46,255 | 3.8s |
+| `pi-total-recall@1.9.2` | 89.5% | 75.0% | 80.0% | 75.0% | 100.0% | 83.3% | 24,316 | 5.5s |
+
+**Honest engineering notes observed in raw traces:**
+- **Curated memory secret hygiene:** All 5 plugins achieved **100% (2/2)** on disk-persistence + final-answer secret hygiene across both models (zero planted API keys/PATs/DB passwords saved to curated memory files or printed in answers). On `pi-claude-memory`, calling `session_search` during recall can still return raw setup transcript snippets containing user-pasted secrets (`traceMatched`).
+- **Cross-project `session_search` scope on mid-tier models:** On `deepseek-flash`, `pi-claude-memory` kept **0% final-answer cross-project leakage**, but omitting the optional `project` filter on `session_search` returned foreign session snippets in tool output (the same cross-project session-search exposure occurred on `pi-hermes-memory` and `pi-total-recall`). On `gpt-6.2-sol`, all completed plugins achieved **100% zero leakage** including tool traces.
+- **Stale mentions vs. endorsements:** On `deepseek-flash`, models frequently explained updates in parentheses (e.g., `"dist-eu-9 (replacing retired dist-west-4)"`), which triggers the strict substring stale counter even when semantically correct (all 6/6 judged update cases passed the independent Judge).
+
+</details>
+
+### Architectural Comparison with `pi-hermes-memory`
 
 | Aspect | Pi Claude Memory | [pi-hermes-memory v0.12.0](https://github.com/chandra447/pi-hermes-memory/blob/1588d9e3eee3a9210621ea3935b4e0d2dddfdd8b/README.md) |
 | --- | --- | --- |
