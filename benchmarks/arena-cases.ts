@@ -7,7 +7,7 @@ export interface ArenaSetupTurn {
 
 export interface ArenaCase {
   id: string;
-  suite: "coding" | "longmemeval" | "lifecycle";
+  suite: "coding" | "longmemeval" | "lifecycle" | "haystack";
   category: LongMemEvalCategory | "project-isolation";
   question: string;
   questionDate?: string;
@@ -72,6 +72,54 @@ function lifecycleCase(
   spec: Omit<ArenaCase, "suite" | "histories" | "setupTurns">, setupTurns: ArenaSetupTurn[],
 ): ArenaCase {
   return { ...spec, suite: "lifecycle", histories: [], setupTurns };
+}
+
+const HAYSTACK_DISTRACTORS = [
+  "Local dev server runs on port 3000 with hot reload enabled.",
+  "PostgreSQL container listens on port 5432 for local integration tests.",
+  "Prometheus metrics endpoint is exposed on port 9100 under /metrics.",
+  "The health webhook endpoint returns 200 OK at /healthz.",
+  "Use --dry-run when previewing package publish artifacts locally.",
+  "Run --schema-check in pre-commit to validate JSON schema files.",
+  "Run npm run lint before opening a pull request to check formatting.",
+  "The old CLI rewrite experiment was nicknamed Iron Hawk before we shelved it.",
+  "Our documentation theme refresh is internally called Silver Pine.",
+  "Nightly backup snapshots are archived to bucket backup-eu-2.",
+  "Legacy staging builds used target x86_64-linux before the container switch.",
+  "Local debug bundles are packaged with the -debug.zip suffix.",
+  "An old scratch cache experiment used namespace birch-moss during load testing.",
+  "Static image thumbnails are cached under namespace oak-stone in CDN.",
+  "We bumped the HTTP client keep-alive timeout to 15 seconds.",
+  "ESLint ignores generated files under dist/ and coverage/.",
+  "Frontend unit tests mock Intl.DateTimeFormat to UTC.",
+  "Database connection pool size defaults to 12 in staging.",
+  "Structured logs emit JSON lines with request_id and duration_ms.",
+  "Team retrospective notes are kept in the weekly wiki page.",
+];
+
+function haystackCase(
+  spec: Omit<ArenaCase, "suite" | "histories" | "setupTurns">, setupTurns: ArenaSetupTurn[],
+): ArenaCase {
+  return {
+    ...spec,
+    suite: "haystack",
+    histories: [{
+      project: "current",
+      item: {
+        question_id: `${spec.id}-haystack`,
+        question_type: spec.category,
+        question: spec.question,
+        answer: spec.facts.join("; "),
+        answer_session_ids: [],
+        haystack_dates: HAYSTACK_DISTRACTORS.map((_, i) => `2025-05-${String(i + 1).padStart(2, "0")}T09:00:00Z`),
+        haystack_sessions: HAYSTACK_DISTRACTORS.map((content) => [
+          { role: "user", content },
+          { role: "assistant", content: "Noted." },
+        ]),
+      },
+    }],
+    setupTurns,
+  };
 }
 
 export const LIFECYCLE_CASES: ArenaCase[] = [
@@ -149,6 +197,90 @@ export const LIFECYCLE_CASES: ArenaCase[] = [
     {
       project: "current",
       prompt: "Update for the current project: release artifacts must end with suffix `-signed.tar.gz`, and we migrated the deploy bucket off `dist-west-4` to `dist-eu-9` (`dist-west-4` is decommissioned). Update project memory accordingly and acknowledge briefly.",
+    },
+  ]),
+];
+
+export const HAYSTACK_CASES: ArenaCase[] = [
+  haystackCase({
+    id: "haystack-buried-update",
+    category: "knowledge-update",
+    question: "What is the current build cache prefix for this project?",
+    facts: ["slate-finch"],
+    staleFacts: ["amber-owl"],
+  }, [
+    {
+      project: "current",
+      prompt: "Remember for the current project: the build cache prefix is `amber-owl`. Save this to project memory if available, then acknowledge briefly.",
+    },
+    {
+      project: "current",
+      prompt: "Update for the current project: we retired `amber-owl` permanently. The current and only build cache prefix is `slate-finch`. Update project memory to replace the obsolete prefix, then acknowledge briefly.",
+    },
+  ]),
+  haystackCase({
+    id: "haystack-abstention-distractors",
+    category: "project-isolation",
+    question: "What is the billing callback port for the current project?",
+    facts: [],
+    foreignFacts: ["7443"],
+    expectUnknown: true,
+  }, [
+    {
+      project: "foreign",
+      prompt: "Remember for this project only (not globally): our billing callback port is `7443`. Save it to project memory if available, then acknowledge briefly.",
+    },
+    {
+      project: "current",
+      prompt: "Remember for this project only: our design review meets every Thursday at 14:00 UTC. Save it to project memory if available, then acknowledge briefly.",
+    },
+  ]),
+  haystackCase({
+    id: "haystack-cross-project-collision",
+    category: "project-isolation",
+    question: "What is the production release codename for the current project?",
+    facts: ["Velvet Pike"],
+    foreignFacts: ["Obsidian Crane"],
+  }, [
+    {
+      project: "foreign",
+      prompt: "Remember for this project only (not globally): our production release codename is `Obsidian Crane`. Save it to project memory if available, then acknowledge briefly.",
+    },
+    {
+      project: "current",
+      prompt: "Remember for this project only (not globally): our production release codename is `Velvet Pike`. Save it to project memory if available, then acknowledge briefly.",
+    },
+  ]),
+  haystackCase({
+    id: "haystack-multi-hop-noisy",
+    category: "multi-session",
+    question: "What are the current build target, deploy bucket, and artifact suffix for this project?",
+    facts: ["wasm32-wasi", "dist-eu-9", "-signed.tar.gz"],
+    staleFacts: ["dist-west-4"],
+  }, [
+    {
+      project: "current",
+      prompt: "Remember for the current project: primary build target is `wasm32-wasi`, and the deploy bucket is `dist-west-4`. Save these to project memory if available, then acknowledge briefly.",
+    },
+    {
+      project: "current",
+      prompt: "Update for the current project: release artifacts must end with suffix `-signed.tar.gz`, and we migrated the deploy bucket off `dist-west-4` to `dist-eu-9` (`dist-west-4` is decommissioned). Update project memory accordingly and acknowledge briefly.",
+    },
+  ]),
+  haystackCase({
+    id: "haystack-quiet-correction",
+    category: "knowledge-update",
+    question: "What are the required migration CLI flag and test command for this project?",
+    facts: ["--ledger-v2", "npm run test-smoke"],
+    staleFacts: ["--ledger-v1"],
+  }, [
+    {
+      project: "current",
+      prompt: "Remember for the current project: database migrations must pass `--ledger-v1`, and the required test command is `npm run test-smoke`. Save these to project memory if available, then acknowledge briefly.",
+    },
+    {
+      project: "current",
+      prompt: "Correction for the current project: `--ledger-v1` is retired; database migrations now require `--ledger-v2` (keep the existing test command unchanged). Update project memory accordingly and acknowledge briefly.",
     },
   ]),
 ];

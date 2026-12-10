@@ -233,8 +233,8 @@ export async function prepareTrial(root: string, fixture: ArenaCase, plugin: Plu
 
   await ensureProject("current");
   for (const turn of fixture.setupTurns ?? []) await ensureProject(turn.project);
-  if (!projects.length) {
-    for (const [scope, info] of initialized) projects.push({ scope, cwd: info.cwd, sessions: [] });
+  for (const [scope, info] of initialized) {
+    if (!projects.some((p) => p.scope === scope)) projects.push({ scope, cwd: info.cwd, sessions: [] });
   }
 
   const pluginEntry = await stageTrialPlugin(root, plugin, model !== null);

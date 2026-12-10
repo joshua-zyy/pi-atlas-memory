@@ -16,7 +16,7 @@ import {
   convertLongMemEval, LONG_MEM_EVAL_CATEGORIES, longMemEvalCategory, readLongMemEval, sampleLongMemEval,
   SYNTHETIC_LONG_MEM_EVAL, type LongMemEvalItem,
 } from "../../benchmarks/adapters/longmemeval.js";
-import { CODING_CASES, gradeAnswer, LIFECYCLE_CASES, longMemEvalCase } from "../../benchmarks/arena-cases.js";
+import { CODING_CASES, gradeAnswer, HAYSTACK_CASES, LIFECYCLE_CASES, longMemEvalCase } from "../../benchmarks/arena-cases.js";
 import { classifyToolCall, observePiEvents } from "../../benchmarks/arena-events.js";
 import { isTransientNetworkError, prepareTrial, resolvePlugin, type Plugin } from "../../benchmarks/arena-pi.js";
 import { compareReports, renderComparison } from "../../benchmarks/compare-benchmarks.js";
@@ -699,4 +699,8 @@ test("Arena classifies read vs write tool calls and separates lifecycle setup wr
   assert.ok(steps[0].cwd.endsWith("project-foreign"));
   assert.ok(steps[1].cwd.endsWith("project-current"));
   assert.ok(steps[2].cwd.endsWith("project-current"));
+
+  const haystack = await prepareTrial(path.join(root, "haystack"), HAYSTACK_CASES[0], plugin, "q", null);
+  assert.equal(haystack.sandbox.projects[0].sessions.length, 20);
+  assert.equal(haystack.setupSteps.length, 2);
 });

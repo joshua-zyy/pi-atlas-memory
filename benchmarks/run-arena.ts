@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { readLongMemEval, sampleLongMemEval, SYNTHETIC_LONG_MEM_EVAL } from "./adapters/longmemeval.js";
-import { arenaPrompt, CODING_CASES, gradeAnswer, LIFECYCLE_CASES, longMemEvalCase, type ArenaCase } from "./arena-cases.js";
+import { arenaPrompt, CODING_CASES, gradeAnswer, HAYSTACK_CASES, LIFECYCLE_CASES, longMemEvalCase, type ArenaCase } from "./arena-cases.js";
 import { installPluginTemplate, piExecutable, prepareTrial, resolvePlugin, runPiTrial, type Plugin } from "./arena-pi.js";
 import { describeBenchModel, readBenchModel, redactKey, type BenchModel } from "./model-settings.js";
 import { positiveInteger, reportHeader, saveReport } from "./reporting.js";
@@ -101,7 +101,7 @@ async function main() {
     help: { type: "boolean" },
   } });
   if (values.help) {
-    console.log("npm run bench:arena -- [--plugins none,pi-claude-memory,./extension.ts,npm:package@version] [--suite all|coding|longmemeval|lifecycle] [--longmemeval file.json] [--limit n] [--runs n] [--out dir] [--dry-run]");
+    console.log("npm run bench:arena -- [--plugins none,pi-claude-memory,./extension.ts,npm:package@version] [--suite all|coding|longmemeval|lifecycle|haystack] [--longmemeval file.json] [--limit n] [--runs n] [--out dir] [--dry-run]");
     return;
   }
   const { plugins, suite, out, "dry-run": dryRun } = values;
@@ -109,12 +109,13 @@ async function main() {
     ? ["coding", "longmemeval"]
     : suite.split(",").map((item) => item.trim()).filter(Boolean);
   if (!selectedSuites.length || new Set(selectedSuites).size !== selectedSuites.length
-    || selectedSuites.some((item) => item !== "coding" && item !== "longmemeval" && item !== "lifecycle")) {
-    throw new Error("--suite must be all, coding, longmemeval, lifecycle, or a comma-separated combination.");
+    || selectedSuites.some((item) => item !== "coding" && item !== "longmemeval" && item !== "lifecycle" && item !== "haystack")) {
+    throw new Error("--suite must be all, coding, longmemeval, lifecycle, haystack, or a comma-separated combination.");
   }
   const hasCoding = selectedSuites.includes("coding");
   const hasLongMemEval = selectedSuites.includes("longmemeval");
   const hasLifecycle = selectedSuites.includes("lifecycle");
+  const hasHaystack = selectedSuites.includes("haystack");
   if (!hasLongMemEval && values.longmemeval) throw new Error("--longmemeval requires the all or longmemeval suite.");
   const limit = positiveInteger(values.limit, "--limit");
   const runs = positiveInteger(values.runs, "--runs");
@@ -131,6 +132,7 @@ async function main() {
     ...(hasCoding ? CODING_CASES.slice(0, limit) : []),
     ...(dataset ? dataset.items.map(longMemEvalCase) : []),
     ...(hasLifecycle ? LIFECYCLE_CASES.slice(0, limit) : []),
+    ...(hasHaystack ? HAYSTACK_CASES.slice(0, limit) : []),
   ];
   const header = reportHeader("arena");
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pi-memory-arena-")));
