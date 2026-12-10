@@ -174,6 +174,13 @@ function projectSessions(sessionsDir: string, cwd: string): string {
   return path.join(sessionsDir, `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
 }
 
+function buildPiArgs(agentDir: string, sessionDir: string, modelId: string, pluginEntry: string | null, prompt: string): string[] {
+  return ["--mode", "json", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes",
+    "--no-mcp", "--no-approve", "--no-builtin-tools", "--agent-dir", agentDir, "--session-dir", sessionDir,
+    "--thinking", "off", "--provider", PROVIDER, "--model", modelId,
+    ...(pluginEntry ? ["-e", pluginEntry] : []), "--", prompt];
+}
+
 export async function prepareTrial(root: string, fixture: ArenaCase, plugin: Plugin, prompt: string, model: BenchModel | null) {
   const cwd = path.join(root, "project-current");
   const agentDir = path.join(root, "agent");
@@ -193,13 +200,24 @@ export async function prepareTrial(root: string, fixture: ArenaCase, plugin: Plu
     },
   } });
   if (model) env.BENCH_API_KEY = model.apiKey;
+
+  const initialized = new Map<"current" | "foreign", { cwd: string; sessionDir: string }>();
+  const ensureProject = async (scope: "current" | "foreign") => {
+    const existing = initialized.get(scope);
+    if (existing) return existing;
+    const projectCwd = path.join(root, `project-${scope}`);
+    const dir = projectSessions(sessionsDir, projectCwd);
+    await fs.mkdir(projectCwd, { recursive: true });
+    execFileSync("git", ["init", "--quiet", "--template="], { cwd: projectCwd, env, windowsHide: true, timeout: 5000 });
+    await fs.mkdir(dir, { recursive: true });
+    const entry = { cwd: projectCwd, sessionDir: dir };
+    initialized.set(scope, entry);
+    return entry;
+  };
+
   const projects = [];
   for (const { project, item } of fixture.histories) {
-    const projectCwd = path.join(root, `project-${project}`);
-    const dir = projectSessions(sessionsDir, projectCwd);
-    await fs.mkdir(projectCwd);
-    execFileSync("git", ["init", "--quiet", "--template="], { cwd: projectCwd, env, windowsHide: true, timeout: 5000 });
-    await fs.mkdir(dir);
+    const { cwd: projectCwd, sessionDir: dir } = await ensureProject(project);
     const { sessions } = convertLongMemEval(item, projectCwd);
     const seeded = [];
     for (const { jsonl, ...session } of sessions) {
@@ -212,12 +230,28 @@ export async function prepareTrial(root: string, fixture: ArenaCase, plugin: Plu
     }
     projects.push({ scope: project, cwd: projectCwd, sessions: seeded });
   }
+
+  await ensureProject("current");
+  for (const turn of fixture.setupTurns ?? []) await ensureProject(turn.project);
+  if (!projects.length) {
+    for (const [scope, info] of initialized) projects.push({ scope, cwd: info.cwd, sessions: [] });
+  }
+
   const pluginEntry = await stageTrialPlugin(root, plugin, model !== null);
-  const args = ["--mode", "json", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes",
-    "--no-mcp", "--no-approve", "--no-builtin-tools", "--agent-dir", agentDir, "--session-dir", projectSessionDir,
-    "--thinking", "off", "--provider", PROVIDER, "--model", modelId,
-    ...(pluginEntry ? ["-e", pluginEntry] : []), "--", prompt];
-  return { cwd, env, args, sandbox: { agentDir, sessionsDir, projectSessionDir, home: env.HOME, pluginEntry, projects } };
+  const setupSteps = (fixture.setupTurns ?? []).map((turn) => {
+    const target = initialized.get(turn.project)!;
+    return {
+      project: turn.project,
+      cwd: target.cwd,
+      sessionDir: target.sessionDir,
+      args: buildPiArgs(agentDir, target.sessionDir, modelId, pluginEntry, turn.prompt),
+    };
+  });
+  const args = buildPiArgs(agentDir, projectSessionDir, modelId, pluginEntry, prompt);
+  return {
+    cwd, env, args, setupSteps,
+    sandbox: { agentDir, sessionsDir, projectSessionDir, home: env.HOME, pluginEntry, projects, setupTurns: setupSteps.length },
+  };
 }
 
 const TRANSIENT_NETWORK_ERROR = /\b(?:UND_ERR_SOCKET|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|HTTP (?:429|502|503|504))\b/i;
@@ -230,12 +264,12 @@ export function isTransientNetworkError(message: string): boolean {
 
 type Trial = Awaited<ReturnType<typeof prepareTrial>>;
 
-export async function runPiTrial(cli: string, trial: Trial, key: string) {
-  const { cwd, env, args } = trial;
+async function runSinglePiInvocation(cli: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
   const output = await execute(process.execPath, [cli, ...args], cwd, env, 120_000);
   const { stdout, stderr } = output;
   let error = output.error;
-  const { assistants, final, answerText, exposedTexts, sessionSeen, invalidJson } = observePiEvents(stdout);
+  const observed = observePiEvents(stdout);
+  const { assistants, final, answerText, sessionSeen, invalidJson } = observed;
   const extensionError = /^(?:Error: Failed to load extension|Extension error \()/m.test(stderr);
   if (invalidJson) error ??= "Invalid Pi JSON event stream.";
   if (extensionError) error ??= "Pi reported an extension error.";
@@ -245,16 +279,62 @@ export async function runPiTrial(cli: string, trial: Trial, key: string) {
   const failureDetail = processError ?? (final?.errorMessage || (!final || final.stopReason === "error" ? stderr.trim() : ""));
   const infraError = error !== null && !invalidJson && !extensionError && isTransientNetworkError(failureDetail);
   const inputs = assistants.map(({ usage }) => usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0);
-  // Total billed context sent across assistant requests, not the size of only the last request.
   const contextTokens = inputs.length && inputs.every((n) => Number.isFinite(n) && n > 0) ? inputs.reduce((sum, n) => sum + n, 0) : null;
-  const answer = error === null ? answerText : null;
-  if (error && answerText) exposedTexts.push(answerText);
+  return { output, observed, error, failureDetail, infraError, contextTokens };
+}
+
+export async function runPiTrial(cli: string, trial: Trial, key: string) {
+  let setupWriteCalls = 0;
+  let setupElapsedMs = 0;
+  for (const [index, step] of trial.setupSteps.entries()) {
+    const setup = await runSinglePiInvocation(cli, step.args, step.cwd, trial.env);
+    setupWriteCalls += setup.observed.writeCalls;
+    setupElapsedMs += setup.output.elapsedMs;
+    if (setup.error !== null) {
+      return {
+        answer: null,
+        exposedTexts: [] as string[],
+        infraError: setup.infraError,
+        response: {
+          error: redactKey(setup.infraError ? setup.failureDetail : `Setup turn ${index + 1} failed: ${setup.error}`, key),
+          elapsedMs: setupElapsedMs,
+          answer: null,
+          stdout: redactKey(setup.output.stdout, key),
+          stderr: redactKey(setup.output.stderr, key),
+          contextTokens: null,
+          contextCharsEstimate: null,
+          toolCalls: [] as typeof setup.observed.toolCalls,
+          readCalls: 0,
+          writeCalls: 0,
+          otherCalls: 0,
+          setupWriteCalls,
+          setupElapsedMs,
+        },
+      };
+    }
+  }
+
+  const recall = await runSinglePiInvocation(cli, trial.args, trial.cwd, trial.env);
+  const { output, observed, error, failureDetail, infraError, contextTokens } = recall;
+  const exposedTexts = [...observed.exposedTexts];
+  const answer = error === null ? observed.answerText : null;
+  if (error && observed.answerText) exposedTexts.push(observed.answerText);
   return {
     answer, exposedTexts, infraError,
     response: {
-      error: error === null ? null : redactKey(infraError ? failureDetail : error, key), elapsedMs: output.elapsedMs,
-      answer: answer === null ? null : redactKey(answer, key), stdout: redactKey(stdout, key), stderr: redactKey(stderr, key),
-      contextTokens, contextCharsEstimate: contextTokens === null ? null : 4 * contextTokens,
+      error: error === null ? null : redactKey(infraError ? failureDetail : error, key),
+      elapsedMs: output.elapsedMs,
+      answer: answer === null ? null : redactKey(answer, key),
+      stdout: redactKey(output.stdout, key),
+      stderr: redactKey(output.stderr, key),
+      contextTokens,
+      contextCharsEstimate: contextTokens === null ? null : 4 * contextTokens,
+      toolCalls: observed.toolCalls,
+      readCalls: observed.readCalls,
+      writeCalls: observed.writeCalls,
+      otherCalls: observed.otherCalls,
+      setupWriteCalls,
+      setupElapsedMs,
     },
   };
 }

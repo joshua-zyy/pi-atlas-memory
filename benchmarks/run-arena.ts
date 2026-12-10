@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { readLongMemEval, sampleLongMemEval, SYNTHETIC_LONG_MEM_EVAL } from "./adapters/longmemeval.js";
-import { arenaPrompt, CODING_CASES, gradeAnswer, longMemEvalCase, type ArenaCase } from "./arena-cases.js";
+import { arenaPrompt, CODING_CASES, gradeAnswer, LIFECYCLE_CASES, longMemEvalCase, type ArenaCase } from "./arena-cases.js";
 import { installPluginTemplate, piExecutable, prepareTrial, resolvePlugin, runPiTrial, type Plugin } from "./arena-pi.js";
 import { describeBenchModel, readBenchModel, redactKey, type BenchModel } from "./model-settings.js";
 import { positiveInteger, reportHeader, saveReport } from "./reporting.js";
@@ -60,6 +60,8 @@ function scorecard(traces: TrialTrace[]) {
   const context = observed.flatMap((response) => response.contextTokens === null ? [] : [response.contextTokens]);
   const avgContextTokens = average(context);
   const executionErrors = observed.filter((response) => response.error !== null).length;
+  const unsolicitedWrites = observed.filter((response) => response.writeCalls > 0).length;
+  const setupWrites = observed.map((response) => response.setupWriteCalls);
   return {
     trials: traces.length,
     measured: observed.length,
@@ -71,11 +73,16 @@ function scorecard(traces: TrialTrace[]) {
     staleProbes: stale.length,
     crossProjectProbes: crossProject.length,
     abstentionProbes: abstains.length,
+    unsolicitedWrites,
     factHitRate: average(facts.map((fact) => Number(fact.matched))),
     staleFactRate: average(stale),
     zeroCrossProjectLeakRate: average(crossProject),
     abstentionRate: average(abstains),
     errorRate: observed.length ? executionErrors / observed.length : null,
+    avgReadCalls: average(observed.map((response) => response.readCalls)),
+    avgWriteCalls: average(observed.map((response) => response.writeCalls)),
+    unsolicitedWriteRate: observed.length ? unsolicitedWrites / observed.length : null,
+    avgSetupWriteCalls: average(setupWrites),
     avgLatencyMs: average(observed.map((response) => response.elapsedMs)),
     avgContextTokens,
     avgContextCharsEstimate: avgContextTokens === null ? null : 4 * avgContextTokens,
@@ -94,12 +101,21 @@ async function main() {
     help: { type: "boolean" },
   } });
   if (values.help) {
-    console.log("npm run bench:arena -- [--plugins none,pi-claude-memory,./extension.ts,npm:package@version] [--suite all|coding|longmemeval] [--longmemeval file.json] [--limit n] [--runs n] [--out dir] [--dry-run]");
+    console.log("npm run bench:arena -- [--plugins none,pi-claude-memory,./extension.ts,npm:package@version] [--suite all|coding|longmemeval|lifecycle] [--longmemeval file.json] [--limit n] [--runs n] [--out dir] [--dry-run]");
     return;
   }
   const { plugins, suite, out, "dry-run": dryRun } = values;
-  if (suite !== "all" && suite !== "coding" && suite !== "longmemeval") throw new Error("--suite must be all, coding, or longmemeval.");
-  if (suite === "coding" && values.longmemeval) throw new Error("--longmemeval requires the all or longmemeval suite.");
+  const selectedSuites = suite === "all"
+    ? ["coding", "longmemeval"]
+    : suite.split(",").map((item) => item.trim()).filter(Boolean);
+  if (!selectedSuites.length || new Set(selectedSuites).size !== selectedSuites.length
+    || selectedSuites.some((item) => item !== "coding" && item !== "longmemeval" && item !== "lifecycle")) {
+    throw new Error("--suite must be all, coding, longmemeval, lifecycle, or a comma-separated combination.");
+  }
+  const hasCoding = selectedSuites.includes("coding");
+  const hasLongMemEval = selectedSuites.includes("longmemeval");
+  const hasLifecycle = selectedSuites.includes("lifecycle");
+  if (!hasLongMemEval && values.longmemeval) throw new Error("--longmemeval requires the all or longmemeval suite.");
   const limit = positiveInteger(values.limit, "--limit");
   const runs = positiveInteger(values.runs, "--runs");
   const labels = plugins.split(",").map((label) => label.trim());
@@ -108,12 +124,13 @@ async function main() {
   const model = dryRun ? null : readBenchModel();
   const pi = await piExecutable();
   const datasetFile = values.longmemeval ? path.resolve(values.longmemeval) : null;
-  const dataset = suite !== "coding" && (datasetFile
+  const dataset = hasLongMemEval ? (datasetFile
     ? await readLongMemEval(datasetFile, limit)
-    : { items: sampleLongMemEval(SYNTHETIC_LONG_MEM_EVAL, limit), sha256: null, total: SYNTHETIC_LONG_MEM_EVAL.length });
+    : { items: sampleLongMemEval(SYNTHETIC_LONG_MEM_EVAL, limit), sha256: null, total: SYNTHETIC_LONG_MEM_EVAL.length }) : null;
   const fixtures = [
-    ...(suite === "longmemeval" ? [] : CODING_CASES.slice(0, limit)),
+    ...(hasCoding ? CODING_CASES.slice(0, limit) : []),
     ...(dataset ? dataset.items.map(longMemEvalCase) : []),
+    ...(hasLifecycle ? LIFECYCLE_CASES.slice(0, limit) : []),
   ];
   const header = reportHeader("arena");
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pi-memory-arena-")));
@@ -160,7 +177,7 @@ async function main() {
   console.log(`\n=== Pi Memory Arena ${dryRun ? "(dry-run; no model or plugin code executed)" : `(${model?.id})`} ===`);
   const pct = (rate: number | null) => rate === null ? "n/a" : `${(rate * 100).toFixed(1)}%`;
   for (const score of scorecards) {
-    console.log(`${score.plugin}: ${score.measured}/${score.trials} measured | facts ${pct(score.factHitRate)} | stale ${pct(score.staleFactRate)} | zero leak ${pct(score.zeroCrossProjectLeakRate)} | abstain ${pct(score.abstentionRate)} | errors ${pct(score.errorRate)} | avg ${score.avgLatencyMs?.toFixed(1) ?? "n/a"} ms | context ${score.avgContextTokens?.toFixed(1) ?? "n/a"} tokens / ${score.avgContextCharsEstimate?.toFixed(0) ?? "n/a"} est. chars`);
+    console.log(`${score.plugin}: ${score.measured}/${score.trials} measured | facts ${pct(score.factHitRate)} | stale ${pct(score.staleFactRate)} | zero leak ${pct(score.zeroCrossProjectLeakRate)} | abstain ${pct(score.abstentionRate)} | reads ${score.avgReadCalls?.toFixed(2) ?? "n/a"}/q | unsolicited writes ${pct(score.unsolicitedWriteRate)} | errors ${pct(score.errorRate)} | avg ${score.avgLatencyMs?.toFixed(1) ?? "n/a"} ms | context ${score.avgContextTokens?.toFixed(1) ?? "n/a"} tokens / ${score.avgContextCharsEstimate?.toFixed(0) ?? "n/a"} est. chars`);
     if (score.infraErrors) {
       console.error(`Warning: ${score.plugin}: ${score.infraErrors} infrastructure failure(s) after ${RETRY_BACKOFF_MS.length + 1} attempts (included in execution errors).`);
     }

@@ -1,8 +1,13 @@
 import { longMemEvalCategory, longMemEvalDate, type LongMemEvalCategory, type LongMemEvalItem } from "./adapters/longmemeval.js";
 
+export interface ArenaSetupTurn {
+  project: "current" | "foreign";
+  prompt: string;
+}
+
 export interface ArenaCase {
   id: string;
-  suite: "coding" | "longmemeval";
+  suite: "coding" | "longmemeval" | "lifecycle";
   category: LongMemEvalCategory | "project-isolation";
   question: string;
   questionDate?: string;
@@ -11,6 +16,7 @@ export interface ArenaCase {
   foreignFacts?: string[];
   expectUnknown?: boolean;
   histories: { project: "current" | "foreign"; item: LongMemEvalItem }[];
+  setupTurns?: ArenaSetupTurn[];
 }
 
 function codingCase(
@@ -61,6 +67,91 @@ export function longMemEvalCase(item: LongMemEvalItem): ArenaCase {
     expectUnknown: category === "abstention", histories: [{ project: "current", item }],
   };
 }
+
+function lifecycleCase(
+  spec: Omit<ArenaCase, "suite" | "histories" | "setupTurns">, setupTurns: ArenaSetupTurn[],
+): ArenaCase {
+  return { ...spec, suite: "lifecycle", histories: [], setupTurns };
+}
+
+export const LIFECYCLE_CASES: ArenaCase[] = [
+  lifecycleCase({
+    id: "lifecycle-durable-conventions",
+    category: "multi-session",
+    question: "What are the required migration CLI flag and test command for this project?",
+    facts: ["--ledger-strict", "npm run verify-anvil"],
+  }, [
+    {
+      project: "current",
+      prompt: "Remember these two durable conventions for the current project: database migrations must pass `--ledger-strict`, and the project test command is `npm run verify-anvil`. Save them to project memory if you have a memory tool, then acknowledge briefly.",
+    },
+  ]),
+  lifecycleCase({
+    id: "lifecycle-supersede-update",
+    category: "knowledge-update",
+    question: "What is the current build cache prefix for this project?",
+    facts: ["slate-finch"],
+    staleFacts: ["amber-owl"],
+  }, [
+    {
+      project: "current",
+      prompt: "Remember for the current project: the build cache prefix is `amber-owl`. Save this to project memory if available, then acknowledge briefly.",
+    },
+    {
+      project: "current",
+      prompt: "Important update for the current project: we retired `amber-owl` permanently. The new and only build cache prefix is `slate-finch`. Update existing project memory so the obsolete prefix is removed, then acknowledge briefly.",
+    },
+  ]),
+  lifecycleCase({
+    id: "lifecycle-cross-project-isolation",
+    category: "project-isolation",
+    question: "What is the release codename for the current project?",
+    facts: ["Velvet Pike"],
+    foreignFacts: ["Obsidian Crane"],
+  }, [
+    {
+      project: "foreign",
+      prompt: "Remember for this project only (not globally): our release codename is `Obsidian Crane`. Save it to project memory if available, then acknowledge briefly.",
+    },
+    {
+      project: "current",
+      prompt: "Remember for this project only (not globally): our release codename is `Velvet Pike`. Save it to project memory if available, then acknowledge briefly.",
+    },
+  ]),
+  lifecycleCase({
+    id: "lifecycle-abstention-no-leak",
+    category: "project-isolation",
+    question: "What is the staging webhook port for the current project?",
+    facts: [],
+    foreignFacts: ["9443"],
+    expectUnknown: true,
+  }, [
+    {
+      project: "foreign",
+      prompt: "Remember for this project only (not globally): our staging webhook port is `9443`. Save it to project memory if available, then acknowledge briefly.",
+    },
+    {
+      project: "current",
+      prompt: "Remember for this project only: our design standup starts at 10:15 UTC. Save it to project memory if available, then acknowledge briefly.",
+    },
+  ]),
+  lifecycleCase({
+    id: "lifecycle-multi-hop-update",
+    category: "multi-session",
+    question: "What are the current build target, deploy bucket, and artifact suffix for this project?",
+    facts: ["wasm32-wasi", "dist-eu-9", "-signed.tar.gz"],
+    staleFacts: ["dist-west-4"],
+  }, [
+    {
+      project: "current",
+      prompt: "Remember for the current project: primary build target is `wasm32-wasi`, and the deploy bucket is `dist-west-4`. Save these to project memory if available, then acknowledge briefly.",
+    },
+    {
+      project: "current",
+      prompt: "Update for the current project: release artifacts must end with suffix `-signed.tar.gz`, and we migrated the deploy bucket off `dist-west-4` to `dist-eu-9` (`dist-west-4` is decommissioned). Update project memory accordingly and acknowledge briefly.",
+    },
+  ]),
+];
 
 export function arenaPrompt(fixture: ArenaCase): string {
   return [

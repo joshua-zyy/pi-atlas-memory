@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-export const BENCHMARK_VERSION = "1.1.0";
+export const BENCHMARK_VERSION = "1.2.0";
 export const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 export const RESULTS_DIR = path.join(import.meta.dirname, "results");
 export type BenchmarkKind = "deterministic" | "llm" | "arena";

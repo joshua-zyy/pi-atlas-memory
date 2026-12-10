@@ -16,8 +16,8 @@ import {
   convertLongMemEval, LONG_MEM_EVAL_CATEGORIES, longMemEvalCategory, readLongMemEval, sampleLongMemEval,
   SYNTHETIC_LONG_MEM_EVAL, type LongMemEvalItem,
 } from "../../benchmarks/adapters/longmemeval.js";
-import { CODING_CASES, gradeAnswer, longMemEvalCase } from "../../benchmarks/arena-cases.js";
-import { observePiEvents } from "../../benchmarks/arena-events.js";
+import { CODING_CASES, gradeAnswer, LIFECYCLE_CASES, longMemEvalCase } from "../../benchmarks/arena-cases.js";
+import { classifyToolCall, observePiEvents } from "../../benchmarks/arena-events.js";
 import { isTransientNetworkError, prepareTrial, resolvePlugin, type Plugin } from "../../benchmarks/arena-pi.js";
 import { compareReports, renderComparison } from "../../benchmarks/compare-benchmarks.js";
 import { saveLlmReport } from "../../benchmarks/llm-report.js";
@@ -545,18 +545,22 @@ test("comparator handles LLM usage and Arena null or unmatched metrics without i
   assert.equal(llmDiff.rows.find((r) => r.metric === "LLM — Latency")?.delta, -4);
   assert.equal(llmDiff.rows.find((r) => r.metric === "LLM/fixture — Output tokens")?.delta, null);
   const score = { factHitRate: 0.5, staleFactRate: null, zeroCrossProjectLeakRate: 1, abstentionRate: 0.5,
+    avgReadCalls: 1.5, unsolicitedWriteRate: 0,
     errorRate: 0, infraErrors: 0, avgLatencyMs: 200, avgContextTokens: 50, avgContextCharsEstimate: 200 };
   const arena = { benchmarkVersion: BENCHMARK_VERSION, kind: "arena", dryRun: false, cases: [{ id: "fixture", suite: "coding" }],
     scorecards: [{ plugin: "none", ...score, suites: [{ suite: "coding", ...score }] }] };
-  const diff = compareReports(arena, { ...arena, scorecards: [{ ...arena.scorecards[0], factHitRate: 1 }] });
+  const diff = compareReports(arena, { ...arena, scorecards: [{ ...arena.scorecards[0], factHitRate: 1, avgReadCalls: 1.0, unsolicitedWriteRate: 0.2 }] });
   assert.equal(diff.rows.find((r) => r.metric === "Arena/none — Fact hits")?.delta, 0.5);
+  assert.equal(diff.rows.find((r) => r.metric === "Arena/none — Read calls / trial")?.delta, -0.5);
+  assert.equal(diff.rows.find((r) => r.metric === "Arena/none — Unsolicited writes")?.delta, 0.2);
   assert.equal(diff.rows.find((r) => r.metric === "Arena/none/coding — Stale fact mentions")?.delta, null);
   assert.match(compareReports(arena, { ...arena, scorecards: [] }).warnings.join(" "), /no matching case\/plugin/);
   assert.throws(() => compareReports(arena, { ...arena, dryRun: true }), /dry-run and measured/);
 });
 
 test("comparator warns about Arena and LLM error counts and changing sample denominators", () => {
-  const beforeScore = { factHitRate: 0.5, staleFactRate: 0.5, zeroCrossProjectLeakRate: 0.5, abstentionRate: null, errorRate: 0,
+  const beforeScore = { factHitRate: 0.5, staleFactRate: 0.5, zeroCrossProjectLeakRate: 0.5, abstentionRate: null,
+    avgReadCalls: 2, unsolicitedWriteRate: 0, errorRate: 0,
     avgLatencyMs: 300, avgContextTokens: 80, avgContextCharsEstimate: 320,
     measured: 2, completed: 2, executionErrors: 0, infraErrors: 0, staleProbes: 2, crossProjectProbes: 2, contextSamples: 2 };
   const afterScore = { ...beforeScore, zeroCrossProjectLeakRate: 1, errorRate: 0.5, completed: 1, executionErrors: 1, infraErrors: 1,
@@ -633,7 +637,66 @@ test("bench:arena --dry-run builds independent sandbox plans without importing p
     assert.equal(trace.sandbox.projects[0].sessions.length, expected);
     await assert.rejects(fs.access(trace.sandbox.agentDir), { code: "ENOENT" });
   }
-  assert.ok(report.scorecards.every((card: { measured: number; trials: number; factHitRate: number | null; infraErrors: number }) =>
-    card.measured === 0 && card.trials === 4 && card.factHitRate === null && card.infraErrors === 0));
+  assert.ok(report.scorecards.every((card: { measured: number; trials: number; factHitRate: number | null; infraErrors: number; avgReadCalls: number | null; unsolicitedWriteRate: number | null }) =>
+    card.measured === 0 && card.trials === 4 && card.factHitRate === null && card.infraErrors === 0 && card.avgReadCalls === null && card.unsolicitedWriteRate === null));
   assert.match(compareReports(report, report).warnings.join(" "), /plans, not measurements/);
+});
+
+test("Arena classifies read vs write tool calls and separates lifecycle setup writes from recall unsolicited writes", async (t) => {
+  assert.equal(classifyToolCall("session_search"), "read");
+  assert.equal(classifyToolCall("memory_read"), "read");
+  assert.equal(classifyToolCall("memory_write"), "write");
+  assert.equal(classifyToolCall("memory_add"), "write");
+  assert.equal(classifyToolCall("skill_manage", { action: "view" }), "read");
+  assert.equal(classifyToolCall("skill_manage", { action: "create" }), "write");
+
+  const observed = observePiEvents([
+    { type: "session" },
+    { type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [
+      { type: "toolCall", name: "session_search", arguments: { query: "flag" } },
+      { type: "toolCall", name: "memory_write", arguments: { topic: "x" } },
+    ] } },
+    { type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] } },
+  ].map((row) => JSON.stringify(row)).join("\n"));
+  assert.equal(observed.readCalls, 1);
+  assert.equal(observed.writeCalls, 1);
+  assert.equal(observed.otherCalls, 0);
+
+  const root = await temp(t);
+  const plugin = await resolvePlugin("none");
+  const model = readBenchModel(modelEnv);
+  const log = path.join(root, "lifecycle.jsonl");
+  const cli = path.join(root, "mock-pi.mjs");
+  await fs.writeFile(cli, `
+    import fs from "node:fs";
+    const log = ${JSON.stringify(log)};
+    const prompt = process.argv.at(-1);
+    const step = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trimEnd().split("\\n").length : 0;
+    fs.appendFileSync(log, JSON.stringify({ cwd: process.cwd(), prompt }) + "\\n");
+    console.log(JSON.stringify({ type: "session" }));
+    if (step < 2) {
+      console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [
+        { type: "toolCall", name: "memory_write", arguments: { topic: "codename" } },
+      ] } }));
+      console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Saved." }] } }));
+    } else {
+      console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [
+        { type: "toolCall", name: "memory_read", arguments: { topic: "codename" } },
+      ] } }));
+      console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Velvet Pike" }] } }));
+    }
+  `);
+  const crossProject = LIFECYCLE_CASES.find(({ id }) => id === "lifecycle-cross-project-isolation")!;
+  const trial = await runArenaTrial(path.join(root, "trial"), crossProject, plugin, model, cli);
+  assert.equal(trial.response?.error, null);
+  assert.equal(trial.response?.setupWriteCalls, 2);
+  assert.equal(trial.response?.readCalls, 1);
+  assert.equal(trial.response?.writeCalls, 0);
+  assert.equal(trial.checks?.facts[0].matched, true);
+  assert.equal(trial.checks?.foreign?.[0].matched, false);
+  const steps: { cwd: string }[] = parseJsonl(await fs.readFile(log, "utf8"));
+  assert.equal(steps.length, 3);
+  assert.ok(steps[0].cwd.endsWith("project-foreign"));
+  assert.ok(steps[1].cwd.endsWith("project-current"));
+  assert.ok(steps[2].cwd.endsWith("project-current"));
 });

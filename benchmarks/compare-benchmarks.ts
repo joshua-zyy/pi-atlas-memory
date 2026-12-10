@@ -18,7 +18,8 @@ const LLM = [
 ] as const;
 const ARENA = [
   ["factHitRate", "Fact hits", "rate"], ["staleFactRate", "Stale fact mentions", "rate"], ["zeroCrossProjectLeakRate", "Zero cross-project leak", "rate"],
-  ["abstentionRate", "Correct abstention", "rate"], ["errorRate", "Execution errors", "rate"], ["infraErrors", "Infrastructure errors", "count"],
+  ["abstentionRate", "Correct abstention", "rate"], ["avgReadCalls", "Read calls / trial", "ratio"], ["unsolicitedWriteRate", "Unsolicited writes", "rate"],
+  ["errorRate", "Execution errors", "rate"], ["infraErrors", "Infrastructure errors", "count"],
   ["avgLatencyMs", "Latency", "ms"], ["avgContextTokens", "Context tokens", "count"], ["avgContextCharsEstimate", "Est. context chars", "count"],
 ] as const;
 
