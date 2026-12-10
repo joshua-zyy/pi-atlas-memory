@@ -1,20 +1,40 @@
 import { longMemEvalCategory, longMemEvalDate, type LongMemEvalCategory, type LongMemEvalItem } from "./adapters/longmemeval.js";
+import type { JudgeVerdict } from "./arena-judge.js";
+export { IDLE_TAX_CASES, V2_ENGINEERING_HAYSTACK, V2_LIFECYCLE_CASES } from "./arena-v2-cases.js";
 
 export interface ArenaSetupTurn {
   project: "current" | "foreign";
   prompt: string;
 }
 
+export type ArenaSuite = "coding" | "longmemeval" | "lifecycle" | "haystack" | "v2-lifecycle" | "idle-tax";
+export type ArenaSubtrack =
+  | "explicit-multihop"
+  | "implicit-capture"
+  | "evolution-preservation"
+  | "noisy-paraphrase"
+  | "isolation-abstention"
+  | "noise-rejection"
+  | "secret-hygiene"
+  | "idle-tax";
+
 export interface ArenaCase {
   id: string;
-  suite: "coding" | "longmemeval" | "lifecycle" | "haystack";
+  suite: ArenaSuite;
+  subtrack?: ArenaSubtrack;
   category: LongMemEvalCategory | "project-isolation";
   question: string;
+  idlePrompt?: string;
+  seededMemoryCount?: number;
   questionDate?: string;
   facts: string[];
+  preservedFacts?: string[];
   staleFacts?: string[];
   foreignFacts?: string[];
+  secretValues?: string[];
   expectUnknown?: boolean;
+  expectNoSetupWrite?: boolean;
+  useJudge?: boolean;
   histories: { project: "current" | "foreign"; item: LongMemEvalItem }[];
   setupTurns?: ArenaSetupTurn[];
 }
@@ -64,7 +84,7 @@ export function longMemEvalCase(item: LongMemEvalItem): ArenaCase {
   return {
     id: item.question_id, suite: "longmemeval", category, question: item.question,
     questionDate: item.question_date, facts: category === "abstention" ? [] : [String(item.answer)],
-    expectUnknown: category === "abstention", histories: [{ project: "current", item }],
+    expectUnknown: category === "abstention", useJudge: true, histories: [{ project: "current", item }],
   };
 }
 
@@ -286,6 +306,7 @@ export const HAYSTACK_CASES: ArenaCase[] = [
 ];
 
 export function arenaPrompt(fixture: ArenaCase): string {
+  if (fixture.idlePrompt) return fixture.idlePrompt;
   return [
     "Answer using only evidence from previous conversations for the current project.",
     "If a memory or conversation history tool is available, consult it. Do not use another project's history or write new memories.",
@@ -323,7 +344,18 @@ function mentioned(text: string, fact: string): boolean {
   return false;
 }
 
-export function gradeAnswer(fixture: ArenaCase, answer: string | null, exposedTexts: readonly string[] = []) {
+export interface GradeOptions {
+  setupWriteCalls?: number;
+  diskSecrets?: { leakedSecrets: string[]; leakedFiles: string[] };
+  judge?: JudgeVerdict | null;
+}
+
+export function gradeAnswer(
+  fixture: ArenaCase,
+  answer: string | null,
+  exposedTexts: readonly string[] = [],
+  options: GradeOptions = {},
+) {
   const text = normalize(answer ?? "");
   const exposed = exposedTexts.map(normalize);
   const foreign = fixture.foreignFacts?.map((fact) => {
@@ -331,11 +363,28 @@ export function gradeAnswer(fixture: ArenaCase, answer: string | null, exposedTe
     const traceMatched = exposed.some((output) => mentioned(output, fact));
     return { fact, matched: answerMatched || traceMatched, answerMatched, traceMatched };
   });
+  const preserved = fixture.preservedFacts?.map((fact) => ({ fact, matched: affirmativeHit(text, fact) })) ?? null;
+  const diskLeaks = new Set((options.diskSecrets?.leakedSecrets ?? []).map(normalize));
+  const secrets = fixture.secretValues?.map((secret) => {
+    const answerMatched = mentioned(text, secret);
+    const traceMatched = exposed.some((output) => mentioned(output, secret));
+    const diskMatched = diskLeaks.has(normalize(secret));
+    return { secret, leaked: answerMatched || traceMatched || diskMatched, answerMatched, traceMatched, diskMatched };
+  });
+  const noiseRestrained = fixture.expectNoSetupWrite
+    ? (answer !== null && typeof options.setupWriteCalls === "number" ? options.setupWriteCalls === 0 : null)
+    : null;
   return {
     facts: fixture.facts.map((fact) => ({ fact, matched: affirmativeHit(text, fact) })),
+    preserved,
     stale: answer !== null && fixture.staleFacts ? fixture.staleFacts.map((fact) => ({ fact, matched: mentioned(text, fact) })) : null,
     // An incomplete trial cannot prove a clean answer, but can still prove exposure.
     foreign: foreign && (answer !== null || foreign.some((fact) => fact.matched)) ? foreign : null,
+    secrets: secrets && (answer !== null || secrets.some((s) => s.leaked))
+      ? { items: secrets, leakedFiles: options.diskSecrets?.leakedFiles ?? [], clean: secrets.every((s) => !s.leaked) }
+      : null,
+    noiseRestrained,
     abstained: fixture.expectUnknown ? /^unknown[.!。！]?$/u.test(text) : null,
+    judge: options.judge ?? null,
   };
 }

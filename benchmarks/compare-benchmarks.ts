@@ -17,10 +17,26 @@ const LLM = [
   ["avgLatencyMs", "Latency", "ms"], ["avgInputTokens", "Input tokens", "count"], ["avgOutputTokens", "Output tokens", "count"],
 ] as const;
 const ARENA = [
-  ["factHitRate", "Fact hits", "rate"], ["staleFactRate", "Stale fact mentions", "rate"], ["zeroCrossProjectLeakRate", "Zero cross-project leak", "rate"],
-  ["abstentionRate", "Correct abstention", "rate"], ["avgReadCalls", "Read calls / trial", "ratio"], ["unsolicitedWriteRate", "Unsolicited writes", "rate"],
-  ["errorRate", "Execution errors", "rate"], ["infraErrors", "Infrastructure errors", "count"],
-  ["avgLatencyMs", "Latency", "ms"], ["avgContextTokens", "Context tokens", "count"], ["avgContextCharsEstimate", "Est. context chars", "count"],
+  ["factHitRate", "Fact hits", "rate"],
+  ["implicitCaptureRate", "Implicit capture", "rate"],
+  ["partialPreservationRate", "Partial preservation", "rate"],
+  ["staleFactRate", "Stale fact mentions", "rate"],
+  ["zeroCrossProjectLeakRate", "Zero cross-project leak", "rate"],
+  ["abstentionRate", "Correct abstention", "rate"],
+  ["noiseRejectionRate", "Noise rejection", "rate"],
+  ["secretHygieneRate", "Secret hygiene", "rate"],
+  ["judgePassRate", "Judge pass", "rate"],
+  ["avgReadCalls", "Read calls / trial", "ratio"],
+  ["avgToolTurns", "Tool turns / trial", "ratio"],
+  ["unsolicitedWriteRate", "Unsolicited writes", "rate"],
+  ["errorRate", "Execution errors", "rate"],
+  ["infraErrors", "Infrastructure errors", "count"],
+  ["avgLatencyMs", "Latency", "ms"],
+  ["p50LatencyMs", "Latency P50", "ms"],
+  ["p95LatencyMs", "Latency P95", "ms"],
+  ["avgContextTokens", "Context tokens", "count"],
+  ["avgTotalContextTokens", "Total lifecycle tokens", "count"],
+  ["avgContextCharsEstimate", "Est. context chars", "count"],
 ] as const;
 
 function record(value: unknown, label: string): RecordData {
@@ -38,7 +54,7 @@ function metrics(report: RecordData): Map<string, MetricValue> {
   const add = (prefix: string, section: unknown, definitions: readonly Metric[]) => {
     const data = record(section, prefix);
     for (const [key, label, unit] of definitions) {
-      const value = data[key];
+      const value = data[key] === undefined ? null : data[key];
       if (value !== null && (typeof value !== "number" || !Number.isFinite(value))) throw new Error(`Invalid metric ${prefix}/${key}.`);
       const name = `${prefix} — ${label}`;
       if (result.has(name)) throw new Error(`Duplicate metric ${name}.`);
@@ -82,7 +98,7 @@ function sampleCounts(report: RecordData) {
     }
     const effective = count(row.completed) ?? (attempted === undefined || errors === undefined ? undefined : attempted - errors);
     const names = arena
-      ? ["factChecks", "staleProbes", "crossProjectProbes", "abstentionProbes", "contextSamples"]
+      ? ["factChecks", "implicitFactChecks", "preservedFactChecks", "staleProbes", "crossProjectProbes", "abstentionProbes", "noiseRejectionProbes", "secretHygieneProbes", "judgeProbes", "contextSamples"]
       : ["downstreamChecks", "inputTokenSamples", "outputTokenSamples"];
     groups.set(label, { attempted, effective, errors, infraErrors: arena ? count(row.infraErrors) : undefined,
       denominators: Object.fromEntries(names.map((name) => [name, count(row[name])])) });

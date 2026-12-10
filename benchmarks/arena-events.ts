@@ -99,6 +99,7 @@ export function observePiEvents(stdout: string) {
   for (const message of assistants.slice(0, -1)) expose(message.content);
   const final = assistants.at(-1);
   const toolCalls = toolCallsFromMessages.length ? toolCallsFromMessages : toolCallsFromExecutions;
+  const toolTurns = assistants.filter((message) => assistantToolCalls(message.content).length > 0).length;
   const readCalls = toolCalls.filter((call) => call.kind === "read").length;
   const writeCalls = toolCalls.filter((call) => call.kind === "write").length;
   const otherCalls = toolCalls.length - readCalls - writeCalls;
@@ -106,6 +107,6 @@ export function observePiEvents(stdout: string) {
     sessionSeen, invalidJson, assistants, final,
     answerText: textBlocks(final?.content).join(""),
     exposedTexts: [...exposed],
-    toolCalls, readCalls, writeCalls, otherCalls,
+    toolCalls, toolTurns, readCalls, writeCalls, otherCalls,
   };
 }

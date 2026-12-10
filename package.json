@@ -22,6 +22,7 @@
     "bench": "node --import tsx benchmarks/run-benchmark.ts",
     "bench:llm": "node --import tsx benchmarks/run-llm-benchmark.ts",
     "bench:arena": "node --import tsx benchmarks/run-arena.ts",
+    "bench:render": "node --import tsx benchmarks/arena-markdown.ts",
     "bench:compare": "node --import tsx benchmarks/compare-benchmarks.ts"
   },
   "keywords": [

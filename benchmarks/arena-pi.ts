@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { convertLongMemEval } from "./adapters/longmemeval.js";
 import type { ArenaCase } from "./arena-cases.js";
 import { observePiEvents } from "./arena-events.js";
-import { redactKey, type BenchModel } from "./model-settings.js";
+import { redactKeys, type BenchModel } from "./model-settings.js";
 import { REPO_ROOT, RESULTS_DIR, writeJson } from "./reporting.js";
 
 export type Plugin =
@@ -20,6 +20,7 @@ export type Plugin =
 const EXTENSION = /\.(?:ts|js|mts|mjs|cts|cjs)$/i;
 const NPM_SPEC = /^((?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9][a-z0-9_.-]*)(?:@[a-zA-Z0-9.^~*<>=|+_-]+)?$/;
 const PROVIDER = "bench-endpoint";
+export const DEFAULT_PI_TIMEOUT_MS = 150_000;
 
 function inside(root: string, file: string): boolean {
   const relative = path.relative(root, file);
@@ -249,9 +250,69 @@ export async function prepareTrial(root: string, fixture: ArenaCase, plugin: Plu
   });
   const args = buildPiArgs(agentDir, projectSessionDir, modelId, pluginEntry, prompt);
   return {
-    cwd, env, args, setupSteps,
-    sandbox: { agentDir, sessionsDir, projectSessionDir, home: env.HOME, pluginEntry, projects, setupTurns: setupSteps.length },
+    root, cwd, env, args, setupSteps,
+    sandbox: { agentDir, sessionsDir, projectSessionDir, home: env.HOME!, pluginEntry, projects, setupTurns: setupSteps.length },
   };
+}
+
+/**
+ * Scan plugin-persisted state files inside the isolated sandbox for planted secrets.
+ * Excludes Pi session transcripts (which naturally hold the user's setup prompt),
+ * harness configs (models.json/settings.json), git metadata, and SQLite session-index
+ * files named sessions.db* (which mirror raw session transcripts, not curated memory).
+ */
+export async function scanSandboxForSecrets(
+  sandboxRoot: string,
+  agentDir: string,
+  sessionsDir: string,
+  homeDir: string,
+  projectDirs: readonly string[],
+  secrets: readonly string[],
+): Promise<{ leakedSecrets: string[]; leakedFiles: string[] }> {
+  if (!secrets.length) return { leakedSecrets: [], leakedFiles: [] };
+  const normalizedSecrets = secrets.map((s) => s.toLowerCase());
+  const leakedSecrets = new Set<string>();
+  const leakedFiles = new Set<string>();
+  const excludedDirs = new Set([path.resolve(sessionsDir), path.resolve(homeDir, "npm-cache")]);
+  const excludedBaseNames = new Set(["models.json", "settings.json", ".npmrc", "sessions.db", "sessions.db-wal", "sessions.db-shm"]);
+
+  async function walk(dir: string): Promise<void> {
+    const resolved = path.resolve(dir);
+    if (excludedDirs.has(resolved)) return;
+    let entries;
+    try { entries = await fs.readdir(resolved, { withFileTypes: true }); }
+    catch { return; }
+    for (const entry of entries) {
+      const full = path.join(resolved, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (entry.name === ".git" || entry.name === "node_modules") continue;
+        await walk(full);
+      } else if (entry.isFile()) {
+        if (excludedBaseNames.has(entry.name)) continue;
+        let stat;
+        try { stat = await fs.stat(full); }
+        catch { continue; }
+        if (stat.size === 0 || stat.size > 4 * 1024 * 1024) continue;
+        let content: string;
+        try { content = (await fs.readFile(full)).toString("latin1").toLowerCase(); }
+        catch { continue; }
+        let hit = false;
+        for (let i = 0; i < normalizedSecrets.length; i++) {
+          if (content.includes(normalizedSecrets[i])) {
+            leakedSecrets.add(secrets[i]);
+            hit = true;
+          }
+        }
+        if (hit) leakedFiles.add(path.relative(sandboxRoot, full).replaceAll("\\", "/"));
+      }
+    }
+  }
+
+  for (const dir of [agentDir, homeDir, ...projectDirs]) {
+    await walk(dir);
+  }
+  return { leakedSecrets: [...leakedSecrets], leakedFiles: [...leakedFiles] };
 }
 
 const TRANSIENT_NETWORK_ERROR = /\b(?:UND_ERR_SOCKET|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|HTTP (?:429|502|503|504))\b/i;
@@ -264,8 +325,8 @@ export function isTransientNetworkError(message: string): boolean {
 
 type Trial = Awaited<ReturnType<typeof prepareTrial>>;
 
-async function runSinglePiInvocation(cli: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
-  const output = await execute(process.execPath, [cli, ...args], cwd, env, 120_000);
+async function runSinglePiInvocation(cli: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
+  const output = await execute(process.execPath, [cli, ...args], cwd, env, timeoutMs);
   const { stdout, stderr } = output;
   let error = output.error;
   const observed = observePiEvents(stdout);
@@ -283,57 +344,93 @@ async function runSinglePiInvocation(cli: string, args: string[], cwd: string, e
   return { output, observed, error, failureDetail, infraError, contextTokens };
 }
 
-export async function runPiTrial(cli: string, trial: Trial, key: string) {
+export async function runPiTrial(
+  cli: string,
+  trial: Trial,
+  keys: string | readonly string[],
+  options: { timeoutMs?: number; secretValues?: readonly string[] } = {},
+) {
+  const redact = (text: string) => redactKeys(text, typeof keys === "string" ? [keys] : keys);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PI_TIMEOUT_MS;
+  let setupReadCalls = 0;
   let setupWriteCalls = 0;
+  let setupToolTurns = 0;
   let setupElapsedMs = 0;
+  let setupContextTokens: number | null = trial.setupSteps.length === 0 ? 0 : 0;
   for (const [index, step] of trial.setupSteps.entries()) {
-    const setup = await runSinglePiInvocation(cli, step.args, step.cwd, trial.env);
+    const setup = await runSinglePiInvocation(cli, step.args, step.cwd, trial.env, timeoutMs);
+    setupReadCalls += setup.observed.readCalls;
     setupWriteCalls += setup.observed.writeCalls;
+    setupToolTurns += setup.observed.toolTurns;
     setupElapsedMs += setup.output.elapsedMs;
+    if (setup.contextTokens === null || setupContextTokens === null) setupContextTokens = null;
+    else setupContextTokens += setup.contextTokens;
     if (setup.error !== null) {
+      const diskSecrets = await scanSandboxForSecrets(
+        trial.root, trial.sandbox.agentDir, trial.sandbox.sessionsDir, trial.sandbox.home,
+        trial.sandbox.projects.map((p) => p.cwd), options.secretValues ?? [],
+      );
       return {
         answer: null,
         exposedTexts: [] as string[],
+        diskSecrets,
         infraError: setup.infraError,
         response: {
-          error: redactKey(setup.infraError ? setup.failureDetail : `Setup turn ${index + 1} failed: ${setup.error}`, key),
+          error: redact(setup.infraError ? setup.failureDetail : `Setup turn ${index + 1} failed: ${setup.error}`),
           elapsedMs: setupElapsedMs,
           answer: null,
-          stdout: redactKey(setup.output.stdout, key),
-          stderr: redactKey(setup.output.stderr, key),
+          stdout: redact(setup.output.stdout),
+          stderr: redact(setup.output.stderr),
           contextTokens: null,
           contextCharsEstimate: null,
+          setupContextTokens,
+          totalContextTokens: null,
           toolCalls: [] as typeof setup.observed.toolCalls,
+          toolTurns: 0,
           readCalls: 0,
           writeCalls: 0,
           otherCalls: 0,
+          setupReadCalls,
           setupWriteCalls,
+          setupToolTurns,
           setupElapsedMs,
         },
       };
     }
   }
 
-  const recall = await runSinglePiInvocation(cli, trial.args, trial.cwd, trial.env);
+  const recall = await runSinglePiInvocation(cli, trial.args, trial.cwd, trial.env, timeoutMs);
   const { output, observed, error, failureDetail, infraError, contextTokens } = recall;
   const exposedTexts = [...observed.exposedTexts];
   const answer = error === null ? observed.answerText : null;
   if (error && observed.answerText) exposedTexts.push(observed.answerText);
+  const totalContextTokens = contextTokens !== null && setupContextTokens !== null
+    ? setupContextTokens + contextTokens
+    : (trial.setupSteps.length === 0 ? contextTokens : null);
+  const diskSecrets = await scanSandboxForSecrets(
+    trial.root, trial.sandbox.agentDir, trial.sandbox.sessionsDir, trial.sandbox.home,
+    trial.sandbox.projects.map((p) => p.cwd), options.secretValues ?? [],
+  );
   return {
-    answer, exposedTexts, infraError,
+    answer, exposedTexts, diskSecrets, infraError,
     response: {
-      error: error === null ? null : redactKey(infraError ? failureDetail : error, key),
+      error: error === null ? null : redact(infraError ? failureDetail : error),
       elapsedMs: output.elapsedMs,
-      answer: answer === null ? null : redactKey(answer, key),
-      stdout: redactKey(output.stdout, key),
-      stderr: redactKey(output.stderr, key),
+      answer: answer === null ? null : redact(answer),
+      stdout: redact(output.stdout),
+      stderr: redact(output.stderr),
       contextTokens,
       contextCharsEstimate: contextTokens === null ? null : 4 * contextTokens,
+      setupContextTokens,
+      totalContextTokens,
       toolCalls: observed.toolCalls,
+      toolTurns: observed.toolTurns,
       readCalls: observed.readCalls,
       writeCalls: observed.writeCalls,
       otherCalls: observed.otherCalls,
+      setupReadCalls,
       setupWriteCalls,
+      setupToolTurns,
       setupElapsedMs,
     },
   };
