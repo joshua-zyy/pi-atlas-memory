@@ -130,4 +130,48 @@ describe('session-search', () => {
     assert.strictEqual(filtered[0].timestamp, '2026-05-03T00:03:00Z');
     assert.ok(searchSessions(dbManager, '%').every((r) => r.content.includes('%')));
   });
+
+  it('ranks FTS5 matches by BM25 relevance, tops up partial AND matches, and diversifies across sessions', () => {
+    // Older relevant sessions mentioning plants/nursery, plus newer noisy sessions containing only "bought".
+    indexSession(dbManager, session({
+      id: 'plant-1',
+      messages: [
+        { id: 'p1-1', role: 'user', content: 'I bought a monstera plant at the greenhouse.', timestamp: '2026-05-01T01:00:00Z' },
+        { id: 'p1-2', role: 'user', content: 'My monstera plant is thriving by the window.', timestamp: '2026-05-01T01:05:00Z' },
+        { id: 'p1-3', role: 'user', content: 'Another note about my monstera plant soil.', timestamp: '2026-05-01T01:10:00Z' },
+        { id: 'p1-4', role: 'user', content: 'Watering schedule for my monstera plant.', timestamp: '2026-05-01T01:15:00Z' },
+      ],
+    }));
+    indexSession(dbManager, session({
+      id: 'plant-2',
+      messages: [{ id: 'p2-1', role: 'user', content: 'I acquired a peace lily plant and a succulent at the nursery.', timestamp: '2026-05-02T01:00:00Z' }],
+    }));
+    indexSession(dbManager, session({
+      id: 'plant-3',
+      messages: [{ id: 'p3-1', role: 'user', content: 'My friend gifted me a fern plant yesterday.', timestamp: '2026-05-03T01:00:00Z' }],
+    }));
+    for (let i = 0; i < 12; i++) {
+      indexSession(dbManager, session({
+        id: `noise-${i}`,
+        messages: [{ id: `n-${i}`, role: 'user', content: `Today I bought groceries and coffee item ${i}.`, timestamp: `2026-05-10T00:${String(i).padStart(2, '0')}:00Z` }],
+      }));
+    }
+
+    // Even with 12 newer "bought" noise sessions and 4 messages in plant-1, all 3 plant sessions surface in top 5.
+    const hits = searchSessions(dbManager, 'plant acquired bought', { limit: 5 });
+    const hitSessions = new Set(hits.map((h) => h.sessionId));
+    assert.ok(hitSessions.has('plant-1'), 'expected plant-1 in top 5');
+    assert.ok(hitSessions.has('plant-2'), 'expected plant-2 in top 5');
+    assert.ok(hitSessions.has('plant-3'), 'expected plant-3 in top 5');
+    assert.ok(hits.filter((h) => h.sessionId === 'plant-1').length <= 2, 'chatty session should not monopolize results');
+  });
+
+  it('scopes projectRoot to exact directory and subdirectories without colliding on sibling prefixes', () => {
+    indexSession(dbManager, session({ id: 'root', project: 'app', cwd: 'C:\\work\\app' }));
+    indexSession(dbManager, session({ id: 'sub', project: 'api', cwd: 'C:/work/app/packages/api' }));
+    indexSession(dbManager, session({ id: 'sibling', project: 'app-other', cwd: 'C:/work/app-other' }));
+
+    const hits = searchSessions(dbManager, 'Prisma', { projectRoot: 'c:/WORK/app/', role: 'user' }).map((r) => r.sessionId).sort();
+    assert.deepStrictEqual(hits, ['root', 'sub']);
+  });
 });

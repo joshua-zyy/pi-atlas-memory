@@ -31,23 +31,24 @@ export function truncateMessageContent(content: string, maxLength = DEFAULT_MAX_
   return `${content.slice(0, pre)}${notice}${suf > 0 ? content.slice(-suf) : ''}`;
 }
 
+function writeSessionRows(db: ReturnType<DatabaseManager['getDb']>, session: ParsedSession): IndexResult {
+  const existing = db.prepare('SELECT id FROM sessions WHERE id = ?').get(session.id);
+  const countMsgs = () => (db.prepare('SELECT COUNT(*) as count FROM messages WHERE session_id = ?').get(session.id) as { count: number }).count;
+  const before = countMsgs();
+  db.prepare('INSERT OR IGNORE INTO sessions (id, project, cwd, started_at, ended_at, message_count) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(session.id, session.project, session.cwd, session.startedAt, session.endedAt, session.messages.length);
+  const insertMsg = db.prepare('INSERT OR IGNORE INTO messages (id, session_id, role, content, timestamp, tool_calls) VALUES (?, ?, ?, ?, ?, ?)');
+  for (const m of session.messages) insertMsg.run(m.id, session.id, m.role, truncateMessageContent(m.content), m.timestamp, m.toolCalls ? JSON.stringify(m.toolCalls) : null);
+  db.prepare('UPDATE sessions SET project = ?, cwd = ?, ended_at = COALESCE(?, ended_at), message_count = (SELECT COUNT(*) FROM messages WHERE session_id = ?) WHERE id = ?')
+    .run(session.project, session.cwd, session.endedAt, session.id, session.id);
+  const messagesIndexed = countMsgs() - before;
+  return { sessionId: session.id, messagesIndexed, skipped: Boolean(existing) && messagesIndexed === 0 };
+}
+
 export function indexSession(dbManager: DatabaseManager, session: ParsedSession): IndexResult {
   return dbManager.withCorruptionRecovery(() => {
     const db = dbManager.getDb();
-    const existing = db.prepare('SELECT id FROM sessions WHERE id = ?').get(session.id);
-    const countMsgs = () => (db.prepare('SELECT COUNT(*) as count FROM messages WHERE session_id = ?').get(session.id) as { count: number }).count;
-    const before = countMsgs();
-    const insertSession = db.prepare('INSERT OR IGNORE INTO sessions (id, project, cwd, started_at, ended_at, message_count) VALUES (?, ?, ?, ?, ?, ?)');
-    const insertMsg = db.prepare('INSERT OR IGNORE INTO messages (id, session_id, role, content, timestamp, tool_calls) VALUES (?, ?, ?, ?, ?, ?)');
-    const updateSession = db.prepare('UPDATE sessions SET project = ?, cwd = ?, ended_at = COALESCE(?, ended_at), message_count = (SELECT COUNT(*) FROM messages WHERE session_id = ?) WHERE id = ?');
-    const write = () => {
-      insertSession.run(session.id, session.project, session.cwd, session.startedAt, session.endedAt, session.messages.length);
-      for (const m of session.messages) insertMsg.run(m.id, session.id, m.role, truncateMessageContent(m.content), m.timestamp, m.toolCalls ? JSON.stringify(m.toolCalls) : null);
-      updateSession.run(session.project, session.cwd, session.endedAt, session.id, session.id);
-    };
-    if (db.transaction) db.transaction(write)(); else write();
-    const messagesIndexed = countMsgs() - before;
-    return { sessionId: session.id, messagesIndexed, skipped: Boolean(existing) && messagesIndexed === 0 };
+    return db.transaction ? db.transaction(() => writeSessionRows(db, session))() : writeSessionRows(db, session);
   });
 }
 
@@ -121,10 +122,42 @@ export function indexChangedSessions(dbManager: DatabaseManager, sessionsDir: st
     } catch (err) { result.errors.push(`Error indexing ${file}: ${err instanceof Error ? err.message : String(err)}`); }
   }
   changed.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  for (const meta of changed) {
-    if (result.sessionsProcessed >= maxFiles) { result.reachedLimit = true; break; }
-    try { indexOneFile(dbManager, meta.path, result, true); } catch (err) { result.errors.push(`Error indexing ${meta.path}: ${err instanceof Error ? err.message : String(err)}`); }
+  const toIndex = changed.slice(0, maxFiles);
+  if (changed.length > maxFiles) result.reachedLimit = true;
+  if (!toIndex.length) return result;
+
+  const parsedBatch: Array<{ meta: SessionFileMetadata; session: ParsedSession }> = [];
+  for (const meta of toIndex) {
+    result.sessionsProcessed++;
+    try {
+      const session = parseSessionFile(meta.path);
+      if (!session) { result.errors.push(`Failed to parse: ${meta.path}`); continue; }
+      parsedBatch.push({ meta, session });
+    } catch (err) {
+      result.errors.push(`Error indexing ${meta.path}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
+  if (!parsedBatch.length) return result;
+
+  const indexedAt = new Date().toISOString();
+  const batchCounts = dbManager.withCorruptionRecovery(() => {
+    const db = dbManager.getDb();
+    const upsertMeta = db.prepare(`INSERT INTO session_files (path, session_id, size, mtime_ms, indexed_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, size = excluded.size, mtime_ms = excluded.mtime_ms, indexed_at = excluded.indexed_at`);
+    const writeBatch = () => {
+      let skipped = 0, indexed = 0, messages = 0;
+      for (const { meta, session } of parsedBatch) {
+        const res = writeSessionRows(db, session);
+        upsertMeta.run(meta.path, session.id, meta.size, meta.mtimeMs, indexedAt);
+        if (res.skipped) skipped++;
+        else { indexed++; messages += res.messagesIndexed; }
+      }
+      return { skipped, indexed, messages };
+    };
+    return db.transaction ? db.transaction(writeBatch)() : writeBatch();
+  });
+  result.sessionsSkipped += batchCounts.skipped;
+  result.sessionsIndexed += batchCounts.indexed;
+  result.messagesIndexed += batchCounts.messages;
   return result;
 }
 

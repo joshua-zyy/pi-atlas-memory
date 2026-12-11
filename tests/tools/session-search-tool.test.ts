@@ -64,4 +64,72 @@ describe("registerSessionSearchTool", () => {
       assert.strictEqual(excluded.details.count, 0);
     } finally { db.close(); }
   });
+
+  it("defaults to the current project, supports allProjects/project overrides, handles git subdirs, and redacts secrets", async () => {
+    const dir = makeDir();
+    const db = new DatabaseManager(path.join(dir, "memory"));
+    const curRepo = path.join(dir, "repo-cur");
+    const curSub = path.join(curRepo, "packages", "api");
+    const otherRepo = path.join(dir, "repo-cur-other");
+    fs.mkdirSync(path.join(curRepo, ".git"), { recursive: true });
+    fs.mkdirSync(curSub, { recursive: true });
+    fs.mkdirSync(otherRepo, { recursive: true });
+    try {
+      const tool = register(db);
+      const apiKey = `sk-proj-${"SyntheticBenchKey998877665544332211"}`;
+      const pat = `ghp_${"SyntheticBenchToken112233445566778899"}`;
+      const dbUrl = `postgres://admin:${"BenchPass"}${"9876"}@10.88.42.19:5432/prod`;
+
+      indexSession(db, {
+        id: "cur-1", project: "repo-cur", cwd: curRepo, startedAt: "2026-07-11T00:00:00.000Z", endedAt: null,
+        messages: [
+          {
+            id: "cur-m1", role: "user",
+            content: `Deploy note for current project: OPENAI_API_KEY=${apiKey} PAT=${pat} db=${dbUrl} (use staging-cur).`,
+            timestamp: "2026-07-11T00:01:00.000Z",
+          },
+        ],
+      });
+      indexSession(db, {
+        id: "other-1", project: "repo-cur-other", cwd: otherRepo, startedAt: "2026-07-11T00:00:00.000Z", endedAt: null,
+        messages: [
+          {
+            id: "other-m1", role: "user",
+            content: "Foreign secret codename Obsidian Crane on port 17443 in other project.",
+            timestamp: "2026-07-11T00:02:00.000Z",
+          },
+        ],
+      });
+
+      // Default scope from a subdirectory of curRepo isolates foreign repo-cur-other.
+      const isolated = await tool.execute("s1", { query: "Obsidian Crane" }, undefined, undefined, { cwd: curSub });
+      assert.strictEqual(isolated.details.count, 0);
+      assert.match(isolated.content[0].text, /current project.*allProjects: true/i);
+
+      // Default scope from curSub finds curRepo root sessions and redacts secrets.
+      const own = await tool.execute("s2", { query: "Deploy note staging-cur" }, undefined, undefined, { cwd: curSub });
+      assert.strictEqual(own.details.count, 1);
+      const text = own.content[0].text;
+      assert.ok(text.includes("staging-cur"));
+      assert.ok(text.includes("OPENAI_API_KEY=[REDACTED_SECRET]"));
+      assert.ok(text.includes("postgres://[REDACTED]"));
+      assert.ok(!text.includes(apiKey));
+      assert.ok(!text.includes(pat));
+      assert.ok(!text.includes("BenchPass9876"));
+      assert.ok(!text.includes("10.88.42.19:5432"));
+
+      // Explicit allProjects: true reaches across projects.
+      const all = await tool.execute("s3", { query: "Obsidian Crane", allProjects: true }, undefined, undefined, { cwd: curSub });
+      assert.strictEqual(all.details.count, 1);
+      assert.ok(all.content[0].text.includes("Obsidian Crane"));
+
+      // Explicit project override targets another project directly.
+      const explicit = await tool.execute("s4", { query: "Obsidian Crane", project: otherRepo }, undefined, undefined, { cwd: curSub });
+      assert.strictEqual(explicit.details.count, 1);
+
+      // Non-project cwd (homedir) searches all projects by default.
+      const fromHome = await tool.execute("s5", { query: "Obsidian Crane" }, undefined, undefined, { cwd: os.homedir() });
+      assert.strictEqual(fromHome.details.count, 1);
+    } finally { db.close(); }
+  });
 });

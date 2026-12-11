@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { scanContent, scanSecrets } from "../../src/store/content-scanner.js";
+import { scanContent, scanSecrets, redactSecrets } from "../../src/store/content-scanner.js";
 
 const secret = (a: string, b: string) => `${a}${b}`;
 
@@ -49,6 +49,7 @@ describe("scanContent", () => {
       [`Authorization: ${secret("Bearer ", "abcdef1234567890abcdef1234567890abcdef1234")}`, /bearer_auth_token/],
       ["-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...", /private_key_block/],
       ["-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...", /private_key_block/],
+      [`connect via postgres://admin:${secret("BenchPass", "9876")}@10.88.42.19:5432/prod`, /credential_uri/],
       ["ANTHROPIC_API_KEY should be set in .env", /env_anthropic_key/],
       [`export ${"OPENAI"}_API_KEY=${secret("sk-", "...")}`, /env_openai_key/],
       ["GITHUB_TOKEN is needed for CI", /env_github_token/],
@@ -86,5 +87,34 @@ describe("scanSecrets", () => {
     assert.ok(scanSecrets(`my key is ${ant}`).includes("anthropic_api_key"));
     const multi = scanSecrets(`${ant} and ${ghp}`);
     assert.ok(multi.includes("anthropic_api_key") && multi.includes("github_personal_token"));
+  });
+});
+
+describe("redactSecrets", () => {
+  it("redacts tokens, private keys, inline assignments, and credential URIs while keeping benign text and env var names", () => {
+    const apiKey = secret("sk-proj-", "SyntheticBenchKey998877665544332211");
+    const pat = secret("ghp_", "SyntheticBenchToken112233445566778899");
+    const dbUrl = `postgres://admin:${secret("BenchPass", "9876")}@10.88.42.19:5432/prod`;
+    const bearer = `Bearer ${secret("eyJhbGciOiJIUzI1NiIs", "InR5cCI6IkpXVCJ9.payload")}`;
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA123456\n-----END RSA PRIVATE KEY-----";
+    const sample = [
+      `Set OPENAI_API_KEY=${apiKey} and DATABASE_URL in .env`,
+      `PAT=${pat}, db=${dbUrl}`,
+      `Authorization: ${bearer}`,
+      `password="SuperSecret99" token: abcdef1234567890`,
+      pem,
+      `Safe URL: https://staging.example.com/health and token = abc123`,
+    ].join("\n");
+
+    const redacted = redactSecrets(sample);
+    for (const leaked of [apiKey, pat, "BenchPass9876", "10.88.42.19:5432", "MIIEpAIBAAKCAQEA123456", "SuperSecret99", "abcdef1234567890", "eyJhbGciOiJIUzI1NiIs"]) {
+      assert.ok(!redacted.includes(leaked), `expected ${leaked} to be redacted in:\n${redacted}`);
+    }
+    assert.ok(redacted.includes("OPENAI_API_KEY=[REDACTED_SECRET]"));
+    assert.ok(redacted.includes("DATABASE_URL in .env"));
+    assert.ok(redacted.includes("postgres://[REDACTED]"));
+    assert.ok(redacted.includes("[REDACTED_PRIVATE_KEY]"));
+    assert.ok(redacted.includes("https://staging.example.com/health"));
+    assert.ok(redacted.includes("token = abc123"));
   });
 });

@@ -2,7 +2,7 @@ import { measureLifecycleSync } from '../lifecycle-timing.js';
 import type { DatabaseManager } from '../store/db.js';
 import { indexChangedSessions, needsBackfill, touchBackfillTimestamp, type BulkIndexResult } from '../store/session-indexer.js';
 
-const SESSION_BACKFILL_MAX_FILES = 50;
+const SESSION_BACKFILL_MAX_FILES = 200;
 
 type NotifyLevel = 'info' | 'warning' | 'error';
 type NotifyFn = (message: string, level: NotifyLevel) => void;

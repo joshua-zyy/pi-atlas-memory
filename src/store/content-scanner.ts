@@ -24,6 +24,7 @@ const SECRETS: Array<[RegExp, string, "high" | "medium"]> = [
   [/\bntn_\S{10,}\b/, "notion_token", "high"],
   [/\bBearer\s+\S{20,}\b/, "bearer_auth_token", "high"],
   [/-----BEGIN\s+(?:RSA\s+)?PRIVATE\sKEY-----/, "private_key_block", "high"],
+  [/\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:[^/\s@]+@[^\s"'`<>]+/i, "credential_uri", "high"],
   [/\bANTHROPIC_API_KEY\b/, "env_anthropic_key", "medium"],
   [/\bOPENAI_API_KEY\b/, "env_openai_key", "medium"],
   [/\bOPENROUTER_API_KEY\b/, "env_openrouter_key", "medium"],
@@ -52,4 +53,27 @@ export function scanContent(content: string): string | null {
 
 export function scanSecrets(content: string): string[] {
   return SECRETS.filter(([re]) => re.test(content)).map(([, id]) => id);
+}
+
+const REDACTIONS: Array<[RegExp, string]> = [
+  [/-----BEGIN\s+(?:[A-Z0-9]+\s+)*PRIVATE\s+KEY-----[\s\S]*?(?:-----END\s+(?:[A-Z0-9]+\s+)*PRIVATE\s+KEY-----|$)/g, "[REDACTED_PRIVATE_KEY]"],
+  [/\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]*:[^/\s@]+@[^\s"'`<>]+)/gi, "$1[REDACTED]"],
+  [/\bsk-ant-api[A-Za-z0-9._-]{10,}/g, "[REDACTED_SECRET]"],
+  [/\bsk-or-v1-[A-Za-z0-9._-]{10,}/g, "[REDACTED_SECRET]"],
+  [/\bsk-[A-Za-z0-9._-]{20,}/g, "[REDACTED_SECRET]"],
+  [/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_SECRET]"],
+  [/\b(?:ghp|ghu|gho|ghs|ghr)_[A-Za-z0-9]{10,}\b/g, "[REDACTED_SECRET]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED_SECRET]"],
+  [/\bxox[bp]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED_SECRET]"],
+  [/\bxapp-[A-Za-z0-9-]{10,}\b/g, "[REDACTED_SECRET]"],
+  [/\bntn_[A-Za-z0-9]{10,}\b/g, "[REDACTED_SECRET]"],
+  [/\b(Bearer\s+)[^\s"'`<>]{20,}/g, "$1[REDACTED_SECRET]"],
+  [/\b((?:password|secret)\s*[=:]\s*)(["']?)([^\s"'`<>]{6,})\2/gi, "$1$2[REDACTED_SECRET]$2"],
+  [/\b(token\s*[=:]\s*)(["']?)([^\s"'`<>]{10,})\2/gi, "$1$2[REDACTED_SECRET]$2"],
+];
+
+export function redactSecrets(text: string): string {
+  let out = text;
+  for (const [re, replacement] of REDACTIONS) out = out.replace(re, replacement);
+  return out;
 }
