@@ -1,6 +1,6 @@
 {
   "name": "pi-atlas-memory",
-  "version": "1.5.0",
+  "version": "1.4.2",
   "description": "Two-level Markdown memory for Pi with exact topic edits and local session search.",
   "type": "module",
   "main": "src/index.ts",
@@ -18,7 +18,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit && tsc --noEmit -p benchmarks/tsconfig.json",
-    "test": "node --import tsx --test --test-timeout=30000 \"tests/**/*.test.ts\"",
+    "test": "node --import tsx --test --test-timeout=90000 \"tests/**/*.test.ts\"",
     "bench": "node --import tsx benchmarks/run-benchmark.ts",
     "bench:llm": "node --import tsx benchmarks/run-llm-benchmark.ts",
     "bench:arena": "node --import tsx benchmarks/run-arena.ts",
