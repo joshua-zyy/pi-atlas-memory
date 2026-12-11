@@ -7,7 +7,7 @@ export interface AutoDreamConfig {
   excludeProjects?: string[];
   provider?: string;
   modelId?: string;
-  reasoning: AutoDreamReasoning;
+  reasoning?: AutoDreamReasoning;
   minSessions: number;
   cooldownHours: number;
   retryBackoffMinutes: number;

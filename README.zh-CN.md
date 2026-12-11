@@ -164,6 +164,7 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 - 设置 `promoteGlobal: true` 后，后台可将不含私密信息的跨项目通用经验经确定性隐私门禁校验后写入 `global`（拦截密钥、本地/相对路径、仓库名、SHA、会话锚点与内网地址）；省略或设为 `false` 则严格只写当前项目。
 - 用仓库路径或项目 ID 设置 `projects` 限定范围；省略则覆盖全部 Git 项目（拒绝 `"*"`）。
 - `provider` 与 `modelId` 同时省略表示跟随当前会话模型；同时填写则严格锁定指定模型，失败时不回退。
+- 省略 `reasoning` 默认跟随当前会话的思考强度（非推理模型会自动跳过该参数），或显式锁定为 `"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`。
 - 若当前模型依赖前台 `before_provider_headers` / `before_provider_request` 钩子，后台 `streamSimple()` 可能会失败并安全退避，此时可显式锁定直连的 `provider` + `modelId`。
 
 </details>

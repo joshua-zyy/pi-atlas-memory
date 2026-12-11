@@ -107,16 +107,19 @@ test("loadMemoryConfig supports minimal zero-config autoDream and validates opti
   await fs.writeFile(path.join(f.dataRoot, "config.json"), JSON.stringify({ autoDream: { enabled: false } }));
   assert.equal(loadMemoryConfig(f.dataRoot).autoDream?.enabled, false);
 
-  // Minimal enabled: true enables all Git projects + follow current model.
+  // Minimal enabled: true enables all Git projects + follow current model and thinking level.
   await fs.writeFile(path.join(f.dataRoot, "config.json"), JSON.stringify({ autoDream: { enabled: true } }));
   assert.deepEqual(loadMemoryConfig(f.dataRoot).autoDream, {
     enabled: true,
-    reasoning: "off",
     minSessions: 5,
     cooldownHours: 12,
     retryBackoffMinutes: 60,
     startupDelayMs: 3000,
   });
+
+  // Explicit reasoning override is preserved.
+  await fs.writeFile(path.join(f.dataRoot, "config.json"), JSON.stringify({ autoDream: { enabled: true, reasoning: "medium" } }));
+  assert.equal(loadMemoryConfig(f.dataRoot).autoDream?.reasoning, "medium");
 
   // Reject '*' wildcard, unpaired provider/modelId, and invalid reasoning.
   await fs.writeFile(path.join(f.dataRoot, "config.json"), JSON.stringify({
@@ -463,6 +466,7 @@ test("auto-dream commits write + patch in one commit, omits STANDING.md, ignores
   assert.equal(outcome.operations, 2);
   assert.equal(mock.calls, 1);
   assert.equal("reasoning" in (mock.lastOptions ?? {}), false);
+  assert.equal("maxTokens" in (mock.lastOptions ?? {}), false);
   assert.match(mock.lastContext!.messages[0].content, /MEMORY\.md[\s\S]*topics\/build\.md[\s\S]*Run npm test\./);
   assert.doesNotMatch(mock.lastContext!.messages[0].content, /SECRET_STANDING_RULE_DO_NOT_SEND/);
   assert.doesNotMatch(mock.lastContext!.messages[0].content, /STANDING\.md/);
@@ -793,4 +797,130 @@ test("one-time onboarding enables, persists config, auto-inits history, and supp
   handlers2.get("session_start")!({ type: "session_start", reason: "startup" }, makePromptCtx(opts => opts[0]));
   await delay(80);
   assert.equal(promptCount, 2);
+});
+
+test("Auto-Dream inherits session thinking level by default, honors explicit overrides, skips non-reasoning models, and leaves maxTokens uncapped", async t => {
+  const emptyOk = async () => ({ stopReason: "stop", content: [{ type: "text", text: '{"operations":[]}' }] });
+
+  // 1) Follow session thinking level on a reasoning-capable model (no hardcoded maxTokens).
+  {
+    const { f, project, history } = await setupProjectFixture(t);
+    const mock = mockRegistry(emptyOk);
+    const outcome = await runProjectAutoDream({
+      dataRoot: f.dataRoot,
+      sessionsDir: f.sessionsDir,
+      cwd: f.cwd,
+      project,
+      currentSessionId: "current-session",
+      history,
+      config: makeConfig({ provider: undefined, modelId: undefined, reasoning: undefined }),
+      modelRegistry: mock.registry,
+      currentModel: { provider: "openai", id: "gpt-6.2-sol", contextWindow: 128_000, reasoning: true },
+      currentReasoning: "high",
+      now: NOW,
+    });
+    assert.equal(outcome.status, "committed");
+    assert.equal(mock.lastOptions?.reasoning, "high");
+    assert.equal("maxTokens" in (mock.lastOptions ?? {}), false);
+  }
+
+  // 2) Skip reasoning option when the resolved model reports reasoning: false.
+  {
+    const { f, project, history } = await setupProjectFixture(t);
+    const mock = mockRegistry(emptyOk);
+    const outcome = await runProjectAutoDream({
+      dataRoot: f.dataRoot,
+      sessionsDir: f.sessionsDir,
+      cwd: f.cwd,
+      project,
+      currentSessionId: "current-session",
+      history,
+      config: makeConfig({ provider: undefined, modelId: undefined, reasoning: undefined }),
+      modelRegistry: mock.registry,
+      currentModel: { provider: "openai", id: "gpt-4o-mini", contextWindow: 128_000, reasoning: false },
+      currentReasoning: "high",
+      now: NOW,
+    });
+    assert.equal(outcome.status, "committed");
+    assert.equal("reasoning" in (mock.lastOptions ?? {}), false);
+  }
+
+  // 3) Explicit config.reasoning overrides session thinking level (including "off").
+  {
+    const { f, project, history } = await setupProjectFixture(t);
+    const mockLow = mockRegistry(emptyOk);
+    const lowOutcome = await runProjectAutoDream({
+      dataRoot: f.dataRoot,
+      sessionsDir: f.sessionsDir,
+      cwd: f.cwd,
+      project,
+      currentSessionId: "current-session",
+      history,
+      config: makeConfig({ provider: undefined, modelId: undefined, reasoning: "low" }),
+      modelRegistry: mockLow.registry,
+      currentModel: { provider: "openai", id: "gpt-6.2-sol", contextWindow: 128_000, reasoning: true },
+      currentReasoning: "high",
+      now: NOW,
+    });
+    assert.equal(lowOutcome.status, "committed");
+    assert.equal(mockLow.lastOptions?.reasoning, "low");
+
+    const { f: fOff, project: projectOff, history: historyOff } = await setupProjectFixture(t);
+    const mockOff = mockRegistry(emptyOk);
+    const offOutcome = await runProjectAutoDream({
+      dataRoot: fOff.dataRoot,
+      sessionsDir: fOff.sessionsDir,
+      cwd: fOff.cwd,
+      project: projectOff,
+      currentSessionId: "current-session",
+      history: historyOff,
+      config: makeConfig({ provider: undefined, modelId: undefined, reasoning: "off" }),
+      modelRegistry: mockOff.registry,
+      currentModel: { provider: "openai", id: "gpt-6.2-sol", contextWindow: 128_000, reasoning: true },
+      currentReasoning: "high",
+      now: NOW,
+    });
+    assert.equal(offOutcome.status, "committed");
+    assert.equal("reasoning" in (mockOff.lastOptions ?? {}), false);
+  }
+
+  // 4) registerAutoDream forwards pi.getThinkingLevel() when config.reasoning is omitted.
+  {
+    const { f, history } = await setupProjectFixture(t);
+    const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
+    let resolveNotify!: () => void;
+    const notified = new Promise<void>(resolve => { resolveNotify = resolve; });
+    const mock = mockRegistry(async () => ({
+      stopReason: "stop",
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          operations: [{ action: "write", topic: "thinking", summary: "Inherited thinking", content: "Captured.", evidence: ["[1111aaaa:L3]"] }],
+        }),
+      }],
+    }));
+    registerAutoDream(
+      {
+        on: (event: string, fn: (e: unknown, ctx: ExtensionContext) => void) => { handlers.set(event, fn); },
+        getThinkingLevel: () => "medium",
+      } as unknown as ExtensionAPI,
+      f.dataRoot,
+      f.sessionsDir,
+      history,
+      makeConfig({ provider: undefined, modelId: undefined, reasoning: undefined, startupDelayMs: 20 }),
+      { now: NOW },
+    );
+    handlers.get("session_start")!({ type: "session_start", reason: "startup" }, {
+      cwd: f.cwd,
+      hasUI: true,
+      isIdle: () => true,
+      sessionManager: { getSessionId: () => "live-thinking" },
+      model: { provider: "openai", id: "gpt-6.2-sol", contextWindow: 128_000, reasoning: true },
+      modelRegistry: mock.registry,
+      ui: { notify: () => resolveNotify() },
+    } as unknown as ExtensionContext);
+    await waitFor(notified, "inherited thinking level auto-dream commit");
+    assert.equal(mock.lastOptions?.reasoning, "medium");
+    assert.equal("maxTokens" in (mock.lastOptions ?? {}), false);
+  }
 });

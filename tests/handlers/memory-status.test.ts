@@ -108,7 +108,7 @@ test("/memory-status reports counts, Auto-Dream state, history HEAD, session ind
     const report = await formatMemoryStatus(repo, deps);
     assert.match(report, new RegExp(`Project: ${project.id} \\(1/30 topics, 1/20 pins\\)`));
     assert.match(report, /Global: 1\/30 topics, 1\/20 pins/);
-    assert.match(report, /Auto-Dream: enabled \(follow session model, global promotion: on\)/);
+    assert.match(report, /Auto-Dream: enabled \(follow session model, reasoning: follow session, global promotion: on\)/);
     assert.match(report, /Last commit: abcdef1 at 2026-12-09T08:00:00Z/);
     assert.match(report, /Last failure until 2026-12-09T11:00:00Z \(failures: 2\): model timeout retrying later/);
     assert.match(report, /History: enabled \(HEAD [0-9a-f]{7}\)/);
@@ -125,6 +125,10 @@ test("/memory-status reports counts, Auto-Dream state, history HEAD, session ind
     await registered!.handler("", ctx);
     assert.equal(notifications[1][1], "info");
     assert.match(notifications[1][0], /Pi Atlas Memory status/);
+
+    await saveAutoDreamConfig(dataRoot, { enabled: true, promoteGlobal: true, reasoning: "high" });
+    const explicitReasoningReport = await formatMemoryStatus(repo, deps);
+    assert.match(explicitReasoningReport, /Auto-Dream: enabled \(follow session model, reasoning: high, global promotion: on\)/);
   } finally {
     db.close();
   }

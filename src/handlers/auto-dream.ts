@@ -14,7 +14,7 @@ import { checkMemory } from "./memory-check.js";
 import { GitUnavailableError } from "../store/local-git.js";
 import { checkGlobalPrivacyGate } from "../store/global-privacy-gate.js";
 import { AUTO_DREAM_MAX_OPS, atomicWrite, optionalFile, TOPIC_LIMIT, TopicStore, type TopicBatchOperation } from "../store/topic-store.js";
-import type { AutoDreamConfig } from "../types.js";
+import type { AutoDreamConfig, AutoDreamReasoning } from "../types.js";
 
 const ONBOARD_PROJECT = "Enable for this project only";
 const ONBOARD_ALL = "Enable for all Git projects";
@@ -31,7 +31,7 @@ const SYSTEM_PROMPT = [
   "Return ONLY valid JSON with no markdown code fences or prose:",
   '{"operations":[{"action":"write","topic":"kebab-case","summary":"One-line summary <=120 chars","content":"Markdown body <=4000 chars","evidence":["[session:Lline]"]},{"action":"patch","topic":"kebab-case","old_text":"exact substring","new_text":"replacement","summary":"Optional updated summary","evidence":["[session:Lline]"]},{"action":"merge","source":"old-kebab","target":"keep-kebab","summary":"Combined summary <=120 chars","content":"Combined body <=4000 chars","evidence":["[session:Lline]"]},{"action":"retire","topic":"obsolete-kebab","evidence":["[session:Lline]"]}],"globalOperations":[{"action":"write","topic":"kebab-case","summary":"Sanitized summary <=120 chars","content":"Sanitized body <=4000 chars","evidence":["[session:Lline]"]}]}',
   'If no durable changes are warranted, return exactly {"operations":[]}.',
-  "Rules: at most 5 project operations (at most 2 merges/retires), at most 1 action per topic, never merge or retire a topic whose full body was omitted or truncated, and every operation in both operations and globalOperations must cite at least one supplied [session:Lline] or Git SHA verbatim in evidence.",
+  "Rules: at most 5 project operations (at most 2 merges/retires), at most 1 action per topic, never merge or retire a topic whose full body was omitted or truncated, and every operation in both operations and globalOperations must cite at least one supplied [session:Lline] or Git SHA verbatim in evidence. Keep each topic body concise and scannable (typically 300-1200 chars; distill durable rules and facts, never copy transcript excerpts verbatim).",
 ].join("\n");
 
 export interface AutoDreamRuntimeState {
@@ -44,7 +44,7 @@ export interface AutoDreamRuntimeState {
   consecutiveFailures?: number;
   notifiedRetryAfter?: number;
 }
-export interface AutoDreamModelRef { provider: string; id: string; contextWindow?: number; }
+export interface AutoDreamModelRef { provider: string; id: string; contextWindow?: number; reasoning?: boolean; maxTokens?: number; }
 export interface AutoDreamModelResult { stopReason: string; content: readonly { type: string; text?: string }[]; }
 export interface AutoDreamModelRegistry {
   find(provider: string, modelId: string): AutoDreamModelRef | undefined;
@@ -186,8 +186,8 @@ export function parseAutoDreamResponse(message: AutoDreamModelResult, anchors: s
 }
 
 async function callModelWithDeadline(
-  modelRegistry: AutoDreamModelRegistry, model: unknown, evidenceText: string,
-  reasoning: AutoDreamConfig["reasoning"], timeoutMs: number, outerSignal?: AbortSignal,
+  modelRegistry: AutoDreamModelRegistry, model: AutoDreamModelRef, evidenceText: string,
+  reasoning: AutoDreamReasoning | undefined, timeoutMs: number, outerSignal?: AbortSignal,
 ): Promise<AutoDreamModelResult> {
   const controller = new AbortController();
   const onAbort = () => controller.abort();
@@ -200,11 +200,12 @@ async function callModelWithDeadline(
     timer = setTimeout(() => { controller.abort(); reject(new Error(`Auto-Dream timed out after ${timeoutMs}ms.`)); }, timeoutMs);
     timer.unref?.();
   });
+  const streamReasoning = reasoning && reasoning !== "off" && model.reasoning !== false ? reasoning : undefined;
   try {
     const resultPromise = modelRegistry.streamSimple(
       model,
       { systemPrompt: SYSTEM_PROMPT, messages: [{ role: "user", content: evidenceText, timestamp: Date.now() }] },
-      { signal: controller.signal, maxTokens: 4096, ...(reasoning === "off" ? {} : { reasoning }) },
+      { signal: controller.signal, ...(streamReasoning ? { reasoning: streamReasoning } : {}) },
     ).result();
     void resultPromise.catch(() => {});
     return await Promise.race([resultPromise, deadline]);
@@ -217,12 +218,12 @@ async function callModelWithDeadline(
 export async function runProjectAutoDream(options: {
   dataRoot: string; sessionsDir: string; cwd: string; project: string; currentSessionId: string;
   history: MemoryHistory; config: AutoDreamConfig; modelRegistry: AutoDreamModelRegistry;
-  currentModel?: AutoDreamModelRef; signal?: AbortSignal; now?: number; timeoutMs?: number;
+  currentModel?: AutoDreamModelRef; currentReasoning?: AutoDreamReasoning; signal?: AbortSignal; now?: number; timeoutMs?: number;
   willNotifyFailure?: boolean;
 }): Promise<AutoDreamOutcome> {
   const {
     dataRoot, sessionsDir, cwd, project, currentSessionId, history, config, modelRegistry,
-    currentModel, signal, now = Date.now(), timeoutMs = 60_000, willNotifyFailure = false,
+    currentModel, currentReasoning, signal, now = Date.now(), timeoutMs = 180_000, willNotifyFailure = false,
   } = options;
   if (!config.enabled || !isProjectEligible(config, project, cwd)) return { status: "skipped", reason: "not-eligible" };
   if (signal?.aborted) return { status: "skipped", reason: "aborted" };
@@ -232,7 +233,7 @@ export async function runProjectAutoDream(options: {
 
   const runtimeDir = autoDreamRuntimeDir(dataRoot);
   await fs.mkdir(runtimeDir, { recursive: true });
-  const lease = AtomicLockCoordinator.shared(path.join(runtimeDir, ".auto-dream-leases.sqlite")).tryAcquire(`auto-dream:${project}`, { staleMs: 120_000 });
+  const lease = AtomicLockCoordinator.shared(path.join(runtimeDir, ".auto-dream-leases.sqlite")).tryAcquire(`auto-dream:${project}`, { staleMs: Math.max(240_000, timeoutMs + 60_000) });
   if (!lease) return { status: "skipped", reason: "lease-busy" };
 
   const stateFile = autoDreamStatePath(dataRoot, project);
@@ -336,7 +337,7 @@ export async function runProjectAutoDream(options: {
     await writeRuntimeState(stateFile, attemptedState);
 
     let response: AutoDreamModelResult;
-    try { response = await callModelWithDeadline(modelRegistry, model, batch.text, config.reasoning, timeoutMs, signal); }
+    try { response = await callModelWithDeadline(modelRegistry, model, batch.text, config.reasoning ?? currentReasoning, timeoutMs, signal); }
     catch (err) { return signal?.aborted ? { status: "skipped", reason: "aborted" } : await backoff(attemptedState, `model-error: ${String(err)}`); }
     if (signal?.aborted) return { status: "skipped", reason: "aborted" };
 
@@ -498,6 +499,7 @@ export function registerAutoDream(
           dataRoot, sessionsDir, cwd, project, currentSessionId: sessionId, history, config: activeConfig,
           modelRegistry: ctx.modelRegistry,
           currentModel: ctx.model,
+          currentReasoning: pi.getThinkingLevel?.(),
           signal: runController.signal, now: options?.now,
           willNotifyFailure: true,
         });

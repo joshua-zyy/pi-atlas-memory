@@ -164,6 +164,7 @@ Path: `$PI_CODING_AGENT_DIR/pi-atlas-memory/config.json`
 - Set `promoteGlobal: true` to allow sanitized, repo-agnostic lessons to be promoted into `global` memory behind the deterministic privacy gate (blocks secrets, local/repo paths, repo names, SHAs, anchors, and private network addresses); omit or set `false` to keep background writes strictly project-only.
 - Set `projects` to repo paths or project IDs to restrict scope, or omit it to cover all Git repos (`"*"` is rejected).
 - Omit both `provider` and `modelId` to follow the active session model, or set both together to lock a specific model without fallback.
+- Omit `reasoning` to follow the active session's thinking level (ignored on non-reasoning models), or set it explicitly (`"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`).
 - Models that rely on foreground `before_provider_headers` / `before_provider_request` hooks may fail in background `streamSimple()` calls; Auto-Dream backs off safely and logs a hint to lock a direct `provider` + `modelId`.
 
 </details>

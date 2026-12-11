@@ -40,8 +40,9 @@ function formatAutoDreamHeader(
   if (isAmbiguousLinkedWorktree(cwd)) return "enabled, inactive here (ambiguous linked worktree)";
   if (!isProjectEligible(config, projectId, cwd)) return "enabled, excluded for this project";
   const model = config.provider && config.modelId ? `${config.provider}/${config.modelId}` : "follow session model";
+  const reasoning = config.reasoning ? `reasoning: ${config.reasoning}` : "reasoning: follow session";
   const globalMode = config.promoteGlobal ? "on" : "off";
-  return `enabled (${model}, global promotion: ${globalMode})`;
+  return `enabled (${model}, ${reasoning}, global promotion: ${globalMode})`;
 }
 
 function readSessionIndexSummary(db: DatabaseManager): string {

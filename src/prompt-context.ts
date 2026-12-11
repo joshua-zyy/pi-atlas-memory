@@ -8,7 +8,6 @@ import type { AutoDreamConfig, AutoDreamReasoning, MemoryExtensionConfig } from 
 const REASONING_LEVELS = new Set<AutoDreamReasoning>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 export const DEFAULT_AUTO_DREAM_CONFIG: Omit<AutoDreamConfig, "enabled"> = {
-  reasoning: "off",
   minSessions: 5,
   cooldownHours: 12,
   retryBackoffMinutes: 60,
@@ -50,8 +49,13 @@ function parseAutoDreamConfig(raw: unknown): AutoDreamConfig | undefined {
     provider = cfg.provider.trim();
     modelId = cfg.modelId.trim();
   }
-  const reasoning = (cfg.reasoning ?? DEFAULT_AUTO_DREAM_CONFIG.reasoning) as AutoDreamReasoning;
-  if (typeof reasoning !== "string" || !REASONING_LEVELS.has(reasoning)) throw new Error('autoDream.reasoning must be one of "off", "minimal", "low", "medium", "high", "xhigh", "max".');
+  let reasoning: AutoDreamReasoning | undefined;
+  if (cfg.reasoning !== undefined) {
+    if (typeof cfg.reasoning !== "string" || !REASONING_LEVELS.has(cfg.reasoning as AutoDreamReasoning)) {
+      throw new Error('autoDream.reasoning must be one of "off", "minimal", "low", "medium", "high", "xhigh", "max".');
+    }
+    reasoning = cfg.reasoning as AutoDreamReasoning;
+  }
   const intField = (val: unknown, fallback: number, min: number, name: string) => {
     const v = val ?? fallback;
     if (typeof v !== "number" || !Number.isSafeInteger(v) || v < min) throw new Error(`autoDream.${name} must be an integer >= ${min}.`);
@@ -69,7 +73,7 @@ function parseAutoDreamConfig(raw: unknown): AutoDreamConfig | undefined {
     ...(projects ? { projects } : {}),
     ...(excludeProjects?.length ? { excludeProjects } : {}),
     ...(provider && modelId ? { provider, modelId } : {}),
-    reasoning,
+    ...(reasoning ? { reasoning } : {}),
     minSessions: intField(cfg.minSessions, DEFAULT_AUTO_DREAM_CONFIG.minSessions, 1, "minSessions"),
     cooldownHours,
     retryBackoffMinutes: intField(cfg.retryBackoffMinutes, DEFAULT_AUTO_DREAM_CONFIG.retryBackoffMinutes, 1, "retryBackoffMinutes"),
