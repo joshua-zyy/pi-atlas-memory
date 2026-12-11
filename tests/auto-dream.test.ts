@@ -779,8 +779,14 @@ test("one-time onboarding enables, persists config, auto-inits history, and supp
   prompted = new Promise<void>(resolve => { resolvePrompt = resolve; });
   handlers2.get("session_start")!({ type: "session_start", reason: "startup" }, makePromptCtx(opts => opts[2]));
   await waitFor(prompted, "disable onboarding prompt");
-  await delay(60);
-  const saved2 = JSON.parse(await fs.readFile(path.join(second.f.dataRoot, "config.json"), "utf8"));
+  const configFile = path.join(second.f.dataRoot, "config.json");
+  let saved2Raw: string | undefined;
+  for (let deadline = Date.now() + 2000; Date.now() < deadline; ) {
+    try { saved2Raw = await fs.readFile(configFile, "utf8"); break; }
+    catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; await delay(20); }
+  }
+  assert.ok(saved2Raw !== undefined, "expected onboarding opt-out to persist config.json");
+  const saved2 = JSON.parse(saved2Raw);
   assert.deepEqual(saved2.autoDream, { enabled: false });
 
   // Third startup must not prompt again.
