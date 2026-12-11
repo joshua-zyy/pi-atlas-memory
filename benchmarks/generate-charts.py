@@ -91,6 +91,26 @@ def load_latest_report(subdir: str) -> dict[str, Any]:
         return json.load(fh)
 
 
+def overlay_plugin_suite(base: dict[str, Any], override_subdir: str, suite_name: str, plugin: str = "pi-claude-memory") -> dict[str, Any]:
+    """Replace one plugin's suite scorecard & traces with a newer post-fix single-plugin run if present."""
+    matches = sorted(glob.glob(str(RESULTS_DIR / override_subdir / "*-arena.json")))
+    if not matches:
+        return base
+    override = load_latest_report(override_subdir)
+    new_suite = find_suite(override, plugin, suite_name)
+    for card in base["scorecards"]:
+        if card["plugin"] == plugin:
+            card["suites"] = [new_suite if s["suite"] == suite_name else s for s in card["suites"]]
+            break
+    if "traces" in base and "traces" in override:
+        override_traces = [t for t in override["traces"] if t["plugin"] == plugin and t.get("suite") == suite_name]
+        if override_traces:
+            base["traces"] = [
+                t for t in base["traces"] if not (t["plugin"] == plugin and t.get("suite") == suite_name)
+            ] + override_traces
+    return base
+
+
 def find_suite(report: dict[str, Any], plugin: str, suite_name: str) -> dict[str, Any]:
     for card in report["scorecards"]:
         if card["plugin"] == plugin:
@@ -377,17 +397,20 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
     ax1.set_title("A. Judge Pass Rate vs. Context Tokens (Both Models)", fontsize=10.5, fontweight="bold", loc="left", pad=14)
 
     ideal_rect = mpatches.FancyBboxPatch(
-        (2.0, 76), 15.5, 25.0, boxstyle="round,pad=0.3,rounding_size=1.2",
+        (2.0, 74.5), 17.2, 26.0, boxstyle="round,pad=0.3,rounding_size=1.2",
         facecolor=IDEAL_FILL, edgecolor=IDEAL_EDGE, linewidth=1.0, linestyle="--", zorder=1
     )
     ax1.add_patch(ideal_rect)
-    ax1.text(3.0, 99.6, "Ideal Region", fontsize=8.0, fontweight="bold", color="#047857", va="top", zorder=2)
+    ax1.text(3.0, 75.8, "Ideal Region", fontsize=8.0, fontweight="bold", color="#047857", va="bottom", zorder=2)
 
     trackb_plugins = ["pi-claude-memory", "npm:pi-hermes-memory@0.11.0", "npm:pi-total-recall@1.9.2", "none"]
 
     # Efficiency comparison arrow between pi-claude-memory and pi-hermes-memory on gpt-6.2-sol
     pcm_sol = find_suite(sol, "pi-claude-memory", "longmemeval")
     herm_sol = find_suite(sol, "npm:pi-hermes-memory@0.11.0", "longmemeval")
+    tok_ratio = herm_sol["avgContextTokens"] / pcm_sol["avgContextTokens"]
+    read_ratio = herm_sol["avgReadCalls"] / pcm_sol["avgReadCalls"]
+    lat_ratio = herm_sol["p50LatencyMs"] / pcm_sol["p50LatencyMs"]
     ax1.annotate(
         "",
         xy=(pcm_sol["avgContextTokens"] / 1000.0 + 1.3, pcm_sol["judgePassRate"] * 100.0),
@@ -396,8 +419,8 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
         zorder=3,
     )
     ax1.text(
-        29.0, 94.0,
-        "4.6× fewer tokens · 6.4× fewer reads · 2× faster",
+        29.0, 93.0,
+        f"{tok_ratio:.1f}× fewer tokens · {read_ratio:.1f}× fewer reads · {lat_ratio:.1f}× faster",
         ha="center", va="bottom", fontsize=7.9, fontweight="bold", color="#1D4ED8",
         bbox=dict(boxstyle="round,pad=0.25", facecolor="#EFF6FF", edgecolor="#BFDBFE", lw=0.8),
         zorder=5,
@@ -426,8 +449,8 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
     ax1.annotate(
         f"pi-claude-memory (sol)\n{pcm_s['judgePassRate']*100:.1f}% · {pcm_s['avgContextTokens']/1000:.1f}k tok · {pcm_s['avgReadCalls']:.1f} r/q",
         xy=(pcm_s["avgContextTokens"] / 1000, pcm_s["judgePassRate"] * 100),
-        xytext=(10.5, 65.5), textcoords="data", ha="left", va="center",
-        fontsize=8.1, fontweight="bold", color=PALETTE["pi-claude-memory"],
+        xytext=(2.5, 108.0), textcoords="data", ha="left", va="center",
+        fontsize=8.0, fontweight="bold", color=PALETTE["pi-claude-memory"],
         bbox=dict(boxstyle="round,pad=0.28", facecolor="#EFF6FF", edgecolor=PALETTE["pi-claude-memory"], lw=1.1, alpha=0.96),
         arrowprops=dict(arrowstyle="-", color=PALETTE["pi-claude-memory"], lw=0.9, shrinkB=6),
         zorder=6,
@@ -435,24 +458,25 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
     ax1.annotate(
         f"pi-hermes-memory (sol)\n{hrm_s['judgePassRate']*100:.1f}% · {hrm_s['avgContextTokens']/1000:.1f}k tok · {hrm_s['avgReadCalls']:.1f} r/q",
         xy=(hrm_s["avgContextTokens"] / 1000, hrm_s["judgePassRate"] * 100),
-        xytext=(50.5, 102.5), textcoords="data", ha="center", va="center",
+        xytext=(48.0, 107.5), textcoords="data", ha="center", va="center",
         fontsize=7.8, color=TEXT_DARK,
         bbox=dict(boxstyle="round,pad=0.26", facecolor="#FFFFFF", edgecolor="#CBD5E1", lw=0.75, alpha=0.96),
         arrowprops=dict(arrowstyle="-", color=BORDER_COLOR, lw=0.8, shrinkB=5),
         zorder=6,
     )
     ax1.annotate(
-        f"pi-claude-memory (ds)\n{pcm_d['judgePassRate']*100:.1f}% · {pcm_d['avgContextTokens']/1000:.1f}k tok",
+        f"pi-claude-memory (ds)\n{pcm_d['judgePassRate']*100:.1f}% · {pcm_d['avgContextTokens']/1000:.1f}k tok · {pcm_d['avgReadCalls']:.1f} r/q",
         xy=(pcm_d["avgContextTokens"] / 1000, pcm_d["judgePassRate"] * 100),
-        xytext=(37.0, 56.0), textcoords="data", ha="right", va="center",
-        fontsize=7.7, fontweight="bold", color=PALETTE["pi-claude-memory"],
-        arrowprops=dict(arrowstyle="-", color=PALETTE["pi-claude-memory"], lw=0.8, shrinkB=5),
+        xytext=(21.0, 61.0), textcoords="data", ha="left", va="center",
+        fontsize=7.8, fontweight="bold", color=PALETTE["pi-claude-memory"],
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#EFF6FF", edgecolor=PALETTE["pi-claude-memory"], lw=0.9, alpha=0.95),
+        arrowprops=dict(arrowstyle="-", color=PALETTE["pi-claude-memory"], lw=0.85, shrinkB=5),
         zorder=6,
     )
     ax1.annotate(
         f"pi-hermes-memory (ds)\n{hrm_d['judgePassRate']*100:.1f}% · {hrm_d['avgContextTokens']/1000:.1f}k tok",
         xy=(hrm_d["avgContextTokens"] / 1000, hrm_d["judgePassRate"] * 100),
-        xytext=(55.0, 55.0), textcoords="data", ha="center", va="center",
+        xytext=(54.0, 56.0), textcoords="data", ha="center", va="center",
         fontsize=7.7, color=TEXT_MUTED,
         arrowprops=dict(arrowstyle="-", color=BORDER_COLOR, lw=0.8, shrinkB=5),
         zorder=6,
@@ -480,7 +504,7 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
     ]
     ax1.legend(handles=legend_handles, loc="lower right", frameon=True, facecolor="#FFFFFF", edgecolor=GRID_COLOR, fontsize=8.0)
     ax1.set_xlim(-2, 65)
-    ax1.set_ylim(-2, 111)
+    ax1.set_ylim(-2, 116)
     ax1.set_yticks([0, 20, 40, 60, 80, 100])
     ax1.set_xlabel("Avg. Context Tokens per Question (k tokens ↓)", fontsize=9.3, fontweight="medium")
     ax1.set_ylabel("Independent Judge Pass Rate (% ↑)", fontsize=9.3, fontweight="medium")
@@ -515,9 +539,9 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
 
     y_pos = np.arange(len(categories))
     bh = 0.25
-    b1 = ax2.barh(y_pos - bh, pcm_cats, height=bh, color=PALETTE["pi-claude-memory"], label="pi-claude-memory (88.0%)", zorder=3)
-    b2 = ax2.barh(y_pos, herm_cats, height=bh, color=PALETTE["npm:pi-hermes-memory@0.11.0"], alpha=0.82, label="pi-hermes-memory (87.8%)", zorder=3)
-    b3 = ax2.barh(y_pos + bh, none_cats, height=bh, color=PALETTE["none"], alpha=0.75, label="none (20.0%)", zorder=3)
+    b1 = ax2.barh(y_pos - bh, pcm_cats, height=bh, color=PALETTE["pi-claude-memory"], label=f"pi-claude-memory ({pcm_s['judgePassRate']*100:.1f}%)", zorder=3)
+    b2 = ax2.barh(y_pos, herm_cats, height=bh, color=PALETTE["npm:pi-hermes-memory@0.11.0"], alpha=0.82, label=f"pi-hermes-memory ({hrm_s['judgePassRate']*100:.1f}%)", zorder=3)
+    b3 = ax2.barh(y_pos + bh, none_cats, height=bh, color=PALETTE["none"], alpha=0.75, label=f"none ({find_suite(sol, 'none', 'longmemeval')['judgePassRate']*100:.1f}%)", zorder=3)
 
     for bars, col, fw in [(b1, "#1D4ED8", "bold"), (b2, TEXT_MUTED, "normal")]:
         for bar in bars:
@@ -552,10 +576,16 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
 
 def main() -> None:
     configure_style()
-    trackA_sol = load_latest_report("v2-trackA-sol")
-    trackA_ds = load_latest_report("v2-trackA-ds")
-    trackB_sol = load_latest_report("v2-trackB-sol")
-    trackB_ds = load_latest_report("v2-trackB-ds")
+    trackA_sol = overlay_plugin_suite(
+        overlay_plugin_suite(load_latest_report("v2-trackA-sol"), "verify-fix-trackA-sol", "v2-lifecycle"),
+        "verify-fix-idle-sol", "idle-tax",
+    )
+    trackA_ds = overlay_plugin_suite(
+        overlay_plugin_suite(load_latest_report("v2-trackA-ds"), "verify-fix-trackA-ds", "v2-lifecycle"),
+        "verify-fix-idle-ds", "idle-tax",
+    )
+    trackB_sol = overlay_plugin_suite(load_latest_report("v2-trackB-sol"), "verify-fix-trackB-sol", "longmemeval")
+    trackB_ds = overlay_plugin_suite(load_latest_report("v2-trackB-ds"), "verify-fix-trackB-ds", "longmemeval")
 
     make_trackA_figure(trackA_sol, trackA_ds)
     make_idle_tax_figure(trackA_sol, trackA_ds)
