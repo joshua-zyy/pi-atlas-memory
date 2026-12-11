@@ -2,6 +2,22 @@
 
 This file records changes to Pi Atlas Memory (formerly `@joshua-zyy/pi-claude-memory`, forked from `pi-hermes-memory`; earlier upstream history is preserved in git history).
 
+## [1.4.3]
+
+### Changed
+
+- Auto-Dream now inherits the active Pi session's thinking level by default when `autoDream.reasoning` is omitted (matching `provider`/`modelId` inheritance, automatically skipped on non-reasoning models), removes the hardcoded `4096` `maxTokens` cap so reasoning models no longer truncate with `stopReason: "length"`, raises the default call timeout to `180s` (with a `240s` lease floor), and displays the active reasoning mode in `/memory-status`.
+- Slimmed `sqlite-native` to catch real `better-sqlite3` ABI mismatches inside `new Database(...)` with clear manual rebuild instructions instead of running silent background `npm rebuild` commands.
+- Removed unused upstream leftovers (`src/lifecycle-timing.ts`, dead session retention/exclude plumbing, legacy `StandingInstructions` compatibility fields, undocumented `--progressive` alias, stale `docs/PUBLISHING.md`, and unreferenced legacy diagrams).
+
+### Fixed
+
+- Unified GitHub token detection in `content-scanner` (`github_pat_*` and `gho_`/`ghs_`/`ghr_` prefixes) so Auto-Dream sampling, global privacy gating, and `memory_write` match `session_search` redaction.
+- Switched SQLite `messages` to a composite primary key `PRIMARY KEY (session_id, id)` with automatic in-place upgrade and `(session_id, id)` search deduplication so Pi `/fork` sessions reusing message IDs are never silently dropped.
+- Capped individual Dream transcript lines at 4,000 characters (`[truncated]`) so a single oversized message can never permanently stall a session's Dream cursor.
+- Isolated invalid `config.json` errors in extension startup so `/memory-status` and all memory tools still register when Auto-Dream configuration is malformed.
+- Made `/memory-status` read existing unopened `sessions.db` files strictly read-only (`getReadOnlyStats`) and count topics via `TopicStore.count()`, fixed the 2,000-character fencepost bug and `#`-prefix round-trip rejection in `StandingInstructions`, restored legacy `pi-claude-memory-dream-review` detection in `/memory-dream`, wired `AbortSignal` directly into `MemoryHistory.commitBatch`, and stopped swallowing corrupt Auto-Dream runtime state or skill directory I/O errors.
+
 ## [1.4.2]
 
 ### Changed
