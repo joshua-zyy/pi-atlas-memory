@@ -4,19 +4,18 @@ import { DatabaseManager } from './db.js';
 import { extractTextContent, extractToolCalls, getSessionFiles, isSessionFile, parseSessionFile, projectNameFromCwd, type ParsedSession } from './session-parser.js';
 
 export const LAST_SESSION_BACKFILL_KEY = 'last_session_backfill';
-export const SESSION_BACKFILL_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const SESSION_BACKFILL_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-export interface IndexResult { sessionId: string; messagesIndexed: number; skipped: boolean; }
+interface IndexResult { sessionId: string; messagesIndexed: number; skipped: boolean; }
 export interface BulkIndexResult {
   sessionsProcessed: number; sessionsIndexed: number; sessionsSkipped: number; messagesIndexed: number;
-  errors: string[]; reachedLimit?: boolean; expiredSkipped?: number; nonSessionSkipped?: number;
+  errors: string[]; reachedLimit?: boolean; nonSessionSkipped?: number;
 }
-export interface IncrementalIndexOptions { projectDir?: string; maxFilesToIndex?: number; retentionCutoffMs?: number; excludeDirs?: string[]; }
+interface IncrementalIndexOptions { maxFilesToIndex?: number; }
 
 interface SessionFileMetadata { path: string; size: number; mtimeMs: number; }
 type SessionManagerSnapshot = { getHeader: () => { id: string; timestamp: string; cwd: string } | null; getEntries: () => unknown[]; getSessionFile?: () => string | undefined };
 
-const isWithinRetention = (mtimeMs: number, cutoff?: number) => !cutoff || mtimeMs >= cutoff;
 const fileMeta = (filePath: string): SessionFileMetadata => { const st = fs.statSync(filePath); return { path: filePath, size: st.size, mtimeMs: Math.trunc(st.mtimeMs) }; };
 const matchesStored = (dbManager: DatabaseManager, meta: SessionFileMetadata): boolean => {
   const row = dbManager.getDb().prepare('SELECT size, mtime_ms FROM session_files WHERE path = ?').get(meta.path) as { size: number; mtime_ms: number } | undefined;
@@ -99,23 +98,19 @@ function indexOneFile(dbManager: DatabaseManager, file: string, result: BulkInde
   if (res.skipped) result.sessionsSkipped++; else { result.sessionsIndexed++; result.messagesIndexed += res.messagesIndexed; }
 }
 
-export function indexAllSessions(dbManager: DatabaseManager, sessionsDir: string, projectDir?: string, retentionCutoffMs = 0, excludeDirs: string[] = []): BulkIndexResult {
+export function indexAllSessions(dbManager: DatabaseManager, sessionsDir: string): BulkIndexResult {
   const result = emptyResult();
-  let expiredSkipped = 0;
-  for (const file of getSessionFiles(sessionsDir, projectDir, excludeDirs)) {
-    if (retentionCutoffMs > 0) { try { if (!isWithinRetention(fileMeta(file).mtimeMs, retentionCutoffMs)) { expiredSkipped++; continue; } } catch {} }
+  for (const file of getSessionFiles(sessionsDir)) {
     try { indexOneFile(dbManager, file, result); } catch (err) { result.errors.push(`Error indexing ${file}: ${err instanceof Error ? err.message : String(err)}`); }
   }
-  if (expiredSkipped > 0) result.expiredSkipped = expiredSkipped;
   return result;
 }
 
 export function indexChangedSessions(dbManager: DatabaseManager, sessionsDir: string, options: IncrementalIndexOptions = {}): BulkIndexResult {
   const maxFiles = options.maxFilesToIndex ?? 50, result = emptyResult(), changed: SessionFileMetadata[] = [];
-  for (const file of getSessionFiles(sessionsDir, options.projectDir, options.excludeDirs)) {
+  for (const file of getSessionFiles(sessionsDir)) {
     try {
       const meta = fileMeta(file);
-      if (!isWithinRetention(meta.mtimeMs, options.retentionCutoffMs)) continue;
       if (matchesStored(dbManager, meta)) { result.sessionsSkipped++; continue; }
       if (!isSessionFile(file)) { result.nonSessionSkipped = (result.nonSessionSkipped ?? 0) + 1; continue; }
       changed.push(meta);
@@ -161,17 +156,13 @@ export function indexChangedSessions(dbManager: DatabaseManager, sessionsDir: st
   return result;
 }
 
-export function needsBackfill(dbManager: DatabaseManager, sessionsDir: string, now = new Date(), retentionCutoffMs = 0, excludeDirs: string[] = []): boolean {
-  let hasRetained = false;
-  for (const file of getSessionFiles(sessionsDir, undefined, excludeDirs, false)) {
+export function needsBackfill(dbManager: DatabaseManager, sessionsDir: string, now = new Date()): boolean {
+  for (const file of getSessionFiles(sessionsDir)) {
     try {
       const meta = fileMeta(file);
-      if (retentionCutoffMs > 0 && !isWithinRetention(meta.mtimeMs, retentionCutoffMs)) continue;
-      hasRetained = true;
       if (!matchesStored(dbManager, meta) && isSessionFile(file)) return true;
     } catch { return true; }
   }
-  if (retentionCutoffMs > 0 && !hasRetained) return false;
   const row = dbManager.getDb().prepare('SELECT value FROM extension_metadata WHERE key = ?').get(LAST_SESSION_BACKFILL_KEY) as { value: string } | undefined;
   const parsed = row?.value ? Date.parse(row.value) : NaN;
   return !(Number.isFinite(parsed) && now.getTime() - parsed < SESSION_BACKFILL_INTERVAL_MS);

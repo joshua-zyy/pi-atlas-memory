@@ -76,7 +76,7 @@ test("MemoryHistory commitBatch supports merge/retire deletions, crash recovery,
 
   // Undo restores both removed topics and previous target content verbatim while preserving cursor
   const cursorBytes = await fs.readFile(path.join(projectDir, "dream-cursor.json"));
-  await h.undo(sha);
+  await h.undoWithDetails(sha);
   assert.equal(await store.count(), 3);
   assert.match(await store.read("old-build"), /Use legacy build/);
   assert.match(await store.read("new-build"), /Use npm run build\.$/);

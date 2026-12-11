@@ -17,7 +17,7 @@ test("physical prefix uses its frozen end, not EOF or later appends", async t =>
   const project = projectId(f.cwd)!;
   const target: DreamTarget = { cwd: f.cwd, project, scope: "project", dir: path.join(f.dataRoot, "projects", project) };
   const file = await session({ ...f, name: "prefix-aaaabbbb", entries: [null, user(`Question: ${"a".repeat(31_000)}`), tool, assistant("b".repeat(31_000))] });
-  const options = { ...f, target, currentSessionId: "review", now: NOW, instructions };
+  const options = { ...f, target, currentSessionId: "review", now: NOW, instructions, maxChars: 5_000 };
   const first = await collectDreamBatch(options);
   assert.ok(first.text.length <= DREAM_LIMIT);
   assert.deepEqual(first.ranges, [{ session: "aaaabbbb", start: 1, end: 4, messages: 1 }]);
@@ -93,7 +93,7 @@ test("project evidence follows canonical Git roots and includes only scoped Git 
   assert.ok(!JSON.stringify(batch.checkpoint).includes(sha));
 });
 
-test("Git evidence in both modes ignores an inherited GIT_DIR and GIT_WORK_TREE", async t => {
+test("Git evidence ignores an inherited GIT_DIR and GIT_WORK_TREE", async t => {
   const f = await dreamFixture(t);
   const other = path.join(f.root, "other");
   await fs.mkdir(other);
@@ -109,11 +109,28 @@ test("Git evidence in both modes ignores an inherited GIT_DIR and GIT_WORK_TREE"
     t.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before; });
     process.env[key] = value;
   }
-  for (const asyncGit of [false, true]) {
-    const batch = await collectDreamBatch({ ...f, target, currentSessionId: "review", now: NOW, instructions, asyncGit });
-    assert.match(batch.text, /current project Git summary/);
-    assert.doesNotMatch(batch.text, /unrelated Git summary/);
-  }
+  const batch = await collectDreamBatch({ ...f, target, currentSessionId: "review", now: NOW, instructions });
+  assert.match(batch.text, /current project Git summary/);
+  assert.doesNotMatch(batch.text, /unrelated Git summary/);
+});
+
+test("single oversized message exceeding DREAM_LIMIT is truncated instead of stalling the cursor", async t => {
+  const f = await dreamFixture(t);
+  const target: DreamTarget = { cwd: f.cwd, scope: "global", dir: path.join(f.dataRoot, "global") };
+  await session({
+    ...f,
+    name: "huge-9999eeee",
+    entries: [
+      user(`Huge log paste: ${"z".repeat(DREAM_LIMIT + 10_000)}`),
+      assistant("Confirmed: keep release timeout at 180s."),
+    ],
+  });
+  const batch = await collectDreamBatch({ ...f, target, currentSessionId: "current", now: NOW, instructions });
+  assert.equal(batch.blocked.length, 0);
+  assert.deepEqual(batch.anchors, ["[9999eeee:L2]", "[9999eeee:L3]"]);
+  assert.match(batch.text, /\[truncated\]/);
+  assert.match(batch.text, /keep release timeout at 180s/);
+  assert.equal(Object.values(batch.checkpoint.files)[0]?.complete, true);
 });
 
 test("budget-blocked sessions still count toward eligibility but do not advance until included", async t => {

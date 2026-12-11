@@ -39,21 +39,6 @@ function collectTerms(query: string, dropStopWords: boolean): string[] {
 
 const quoteTerms = (terms: string[], sep: string) => terms.map((t) => `"${t.replace(/"/g, '""')}"`).join(sep);
 
-export function normalizeFts5Query(query: string): string {
-  const trimmed = query.trim();
-  if (!trimmed) return '';
-  return hasExplicitFts5Operator(trimmed) ? quoteHyphenatedBarewords(trimmed) : quoteTerms(collectTerms(trimmed, true), ' ');
-}
-
-export function buildFallbackFts5Query(query: string): string | null {
-  const trimmed = query.trim();
-  if (!trimmed || hasExplicitFts5Operator(trimmed)) return null;
-  const terms = collectTerms(trimmed, true);
-  return terms.length > 1 ? quoteTerms(terms, ' OR ') : null;
-}
-
-export const collectLikeTerms = (query: string): string[] => collectTerms(query, false);
-
 export function normalizeNaturalLanguageFts5Query(query: string): string {
   const trimmed = query.trim();
   return trimmed ? quoteTerms(collectTerms(trimmed, true), ' ') : '';
@@ -65,6 +50,19 @@ export function buildNaturalLanguageFallbackQuery(query: string): string | null 
   const terms = collectTerms(trimmed, true);
   return terms.length > 1 ? quoteTerms(terms, ' OR ') : null;
 }
+
+export function normalizeFts5Query(query: string): string {
+  const trimmed = query.trim();
+  if (!trimmed) return '';
+  return hasExplicitFts5Operator(trimmed) ? quoteHyphenatedBarewords(trimmed) : normalizeNaturalLanguageFts5Query(trimmed);
+}
+
+export function buildFallbackFts5Query(query: string): string | null {
+  const trimmed = query.trim();
+  return !trimmed || hasExplicitFts5Operator(trimmed) ? null : buildNaturalLanguageFallbackQuery(trimmed);
+}
+
+export const collectLikeTerms = (query: string): string[] => collectTerms(query, false);
 
 export function isFts5QueryError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;

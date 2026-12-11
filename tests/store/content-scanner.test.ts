@@ -41,8 +41,10 @@ describe("scanContent", () => {
       [`export key=${secret("sk-or-v1-", "abcdef1234567890abcdef1234567890abcdef12")}`, /openrouter_api_key/],
       [`OPENAI_API_KEY=${secret("sk-abc123def456ghi789jkl012mno345pqr678stu", "901")}`, /openai_api_key/],
       [`AWS_ACCESS_KEY=${secret("AKIA", "IOSFODNN7EXAMPLE")}`, /aws_access_key/],
-      [`github token ${secret("ghp_", "abcdef1234567890abcdef1234567890abcdef")}`, /github_personal_token/],
-      [`GHU=${secret("ghu_", "abcdef1234567890abcdef1234567890abcdef12")}`, /github_user_token/],
+      [`github token ${secret("ghp_", "abcdef1234567890abcdef1234567890abcdef")}`, /github_token/],
+      [`GHU=${secret("ghu_", "abcdef1234567890abcdef1234567890abcdef12")}`, /github_token/],
+      [`GHO=${secret("gho_", "abcdef1234567890abcdef1234567890abcdef12")}`, /github_token/],
+      [`GH_PAT=${secret("github_pat_", "11ABCDEF0123456789_abcdef0123456789")}`, /github_fine_grained_token/],
       [`slack token ${secret("xoxb-", "123456789012-123456789012-abcdef1234567890abcdef12")}`, /slack_bot_token/],
       [secret("xapp-", "abcdef1234567890abcdef1234567890abcdef1234567890"), /slack_app_token/],
       [`notion=${secret("ntn_", "abcdef1234567890abcdef12345678")}`, /notion_token/],
@@ -84,9 +86,10 @@ describe("scanSecrets", () => {
     assert.deepEqual(scanSecrets("user prefers dark mode"), []);
     const ant = secret("sk-ant-api03-", "abc123def456ghi789jkl012mno345pqr678stu901vwx234yz");
     const ghp = secret("ghp_", "abcdef1234567890abcdef1234567890abcdef");
+    const pat = secret("github_pat_", "11ABCDEF0123456789_abcdef0123456789");
     assert.ok(scanSecrets(`my key is ${ant}`).includes("anthropic_api_key"));
-    const multi = scanSecrets(`${ant} and ${ghp}`);
-    assert.ok(multi.includes("anthropic_api_key") && multi.includes("github_personal_token"));
+    const multi = scanSecrets(`${ant} and ${ghp} and ${pat}`);
+    assert.ok(multi.includes("anthropic_api_key") && multi.includes("github_token") && multi.includes("github_fine_grained_token"));
   });
 });
 

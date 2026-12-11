@@ -4,7 +4,6 @@ import { SCHEMA_SQL } from './schema.js';
 import { AtomicLockCoordinator } from './atomic-lock-coordinator.js';
 import { canonicalStoragePathSync } from './canonical-storage-path.js';
 import { getSqliteDatabaseCtor } from './sqlite-native.js';
-import { measureLifecycleSync } from '../lifecycle-timing.js';
 
 type DatabaseLike = {
   prepare: (sql: string) => {
@@ -17,9 +16,9 @@ type DatabaseLike = {
   close: () => void;
   transaction?: (fn: any) => any;
 };
-type DatabaseCtor = new (dbPath: string, options?: { readonly: true }) => DatabaseLike;
+type DatabaseCtor = new (dbPath: string, options?: { readonly?: boolean; fileMustExist?: boolean }) => DatabaseLike;
 
-export interface DatabaseRecoveryResult {
+interface DatabaseRecoveryResult {
   strategy: 'rebuilt' | 'recreated-empty' | 'reused';
   backupPaths: string[];
   recoveredRows?: Record<string, number>;
@@ -36,8 +35,8 @@ const RECOVERY_TABLES = [
   ['session_files', 'SELECT path, session_id, size, mtime_ms, indexed_at FROM session_files NOT INDEXED',
     'INSERT INTO session_files (path, session_id, size, mtime_ms, indexed_at) VALUES (?, ?, ?, ?, ?)'],
 ] as const;
-export const SQLITE_BUSY_TIMEOUT_MS = 5000;
-export const SQLITE_WAL_AUTOCHECKPOINT_PAGES = 1000;
+const SQLITE_BUSY_TIMEOUT_MS = 5000;
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES = 1000;
 export const DATABASE_CLOSED_MESSAGE = 'Memory session has shut down';
 export const isDatabaseClosedError = (error: unknown): boolean => error instanceof Error && error.message === DATABASE_CLOSED_MESSAGE;
 
@@ -156,21 +155,39 @@ export class DatabaseManager {
   }
 
   private open(): DatabaseLike {
-    return measureLifecycleSync('database.open', () => {
-      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
-      try { return this.openUnchecked(); } catch (err) {
-        if (!DatabaseManager.isCorruptionError(err)) throw err;
-        this.recoverFromCorruption(err);
-        return this.openUnchecked();
-      }
-    });
+    fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    try { return this.openUnchecked(); } catch (err) {
+      if (!DatabaseManager.isCorruptionError(err)) throw err;
+      this.recoverFromCorruption(err);
+      return this.openUnchecked();
+    }
+  }
+
+  private migrateLegacyMessagesPk(db: DatabaseLike): boolean {
+    const cols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string; pk: number }>;
+    if (!cols.length || cols.filter((c) => c.pk > 0).length >= 2) return false;
+    db.exec(`
+      BEGIN;
+      DROP TRIGGER IF EXISTS messages_ai;
+      DROP TRIGGER IF EXISTS messages_ad;
+      DROP TRIGGER IF EXISTS messages_au;
+      DROP TABLE IF EXISTS message_fts;
+      CREATE TABLE messages_v2 (id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(id), role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')), content TEXT NOT NULL, timestamp TEXT NOT NULL, tool_calls TEXT, PRIMARY KEY (session_id, id));
+      INSERT OR IGNORE INTO messages_v2 (id, session_id, role, content, timestamp, tool_calls) SELECT id, session_id, role, content, timestamp, tool_calls FROM messages;
+      DROP TABLE messages;
+      ALTER TABLE messages_v2 RENAME TO messages;
+      COMMIT;
+    `);
+    return true;
   }
 
   private openUnchecked(): DatabaseLike {
     const db = new (getSqliteDatabaseCtor() as DatabaseCtor)(this.dbPath);
     try {
       db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = ${SQLITE_WAL_AUTOCHECKPOINT_PAGES}; PRAGMA journal_size_limit = 5242880; PRAGMA foreign_keys = ON;`);
+      const migrated = this.migrateLegacyMessagesPk(db);
       db.exec(SCHEMA_SQL);
+      if (migrated) db.exec("INSERT INTO message_fts(message_fts) VALUES ('rebuild');");
       return db;
     } catch (err) {
       db.close();
@@ -196,12 +213,22 @@ export class DatabaseManager {
     if (!db) return;
     this.db = null;
     try {
-      measureLifecycleSync('database.checkpoint', () => db.exec('PRAGMA wal_checkpoint(TRUNCATE)'));
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     } catch (err) {
       if (!DatabaseManager.isCorruptionError(err)) throw err;
     } finally {
       db.close();
     }
+  }
+
+  getReadOnlyStats(): { sessions: number; messages: number } {
+    const query = (db: DatabaseLike) => ({
+      sessions: (db.prepare('SELECT COUNT(*) as count FROM sessions').get() as { count?: number } | undefined)?.count ?? 0,
+      messages: (db.prepare('SELECT COUNT(*) as count FROM messages').get() as { count?: number } | undefined)?.count ?? 0,
+    });
+    if (this.db) return query(this.db);
+    const ro = new (getSqliteDatabaseCtor() as DatabaseCtor)(this.dbPath, { readonly: true, fileMustExist: true });
+    try { return query(ro); } finally { ro.close(); }
   }
 
   getStats(): { sessions: number; messages: number } {

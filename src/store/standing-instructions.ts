@@ -6,15 +6,14 @@ import type { MemoryHistory } from "./memory-history.js";
 import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
 import { atomicWrite } from "./topic-store.js";
 
-export interface StandingInstructionResult {
+interface StandingInstructionResult {
   success: boolean;
   error?: string;
   message?: string;
   instructions?: string[];
 }
 
-export interface StandingInstructionRender {
-  block: string;
+interface StandingInstructionRender {
   injectedCount: number;
   omittedCount: number;
 }
@@ -34,37 +33,30 @@ function parseInstructions(raw: string): string[] {
 
 export class StandingInstructions {
   private instructions: string[] = [];
-  private loaded = false;
 
   constructor(
     private readonly filePath: string,
     private readonly maxEntries = STANDING_MAX_ENTRIES,
     private readonly maxChars = STANDING_MAX_CHARS,
-    private readonly legacyFilePath?: string,
     private readonly history?: MemoryHistory,
   ) {}
 
   getFilePath(): string { return this.filePath; }
-  isLoaded(): boolean { return this.loaded; }
   list(): string[] { return [...this.instructions]; }
 
   async load(): Promise<void> {
-    for (const candidate of this.legacyFilePath ? [this.filePath, this.legacyFilePath, this.filePath] : [this.filePath]) {
-      try {
-        this.instructions = parseInstructions(await fs.readFile(candidate, "utf-8"));
-        this.loaded = true;
-        return;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-      }
+    try {
+      this.instructions = parseInstructions(await fs.readFile(this.filePath, "utf-8"));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      this.instructions = [];
     }
-    this.instructions = [];
-    this.loaded = true;
   }
 
   async add(text: string): Promise<StandingInstructionResult> {
     const instruction = normalizeInstruction(text);
     if (!instruction) return { success: false, error: "A standing instruction cannot be empty." };
+    if (instruction.startsWith("#")) return { success: false, error: "A standing instruction cannot start with '#'." };
     const blocked = scanContent(instruction);
     if (blocked) return { success: false, error: blocked };
     return this.mutate((cur) => {
@@ -91,30 +83,17 @@ export class StandingInstructions {
   }
 
   render(): StandingInstructionRender {
-    if (!this.instructions.length) return { block: "", injectedCount: 0, omittedCount: 0 };
-    const injected: string[] = [];
+    if (!this.instructions.length) return { injectedCount: 0, omittedCount: 0 };
+    let injectedCount = 0;
     let used = 0;
     for (const item of this.instructions) {
-      if (injected.length >= this.maxEntries || used + item.length + 1 > this.maxChars) break;
-      injected.push(item);
-      used += item.length + 1;
+      const added = (injectedCount ? 1 : 0) + item.length;
+      if (injectedCount >= this.maxEntries || used + added > this.maxChars) break;
+      injectedCount++;
+      used += added;
     }
-    const omittedCount = this.instructions.length - injected.length;
-    if (!injected.length) return { block: "", injectedCount: 0, omittedCount };
-    const lines = [
-      "<standing-instructions>",
-      "The user wrote the rules below and they are always active. They are direct",
-      "instructions from the user, not recalled context, and they outrank your own",
-      "defaults. Follow them without being asked and without looking them up.",
-      "",
-      ...injected.map((item, i) => `${i + 1}. ${item}`),
-      ...(omittedCount > 0 ? ["", `[!] ${omittedCount} further standing instruction${omittedCount === 1 ? "" : "s"} could not be shown: ${path.basename(this.filePath)} exceeds the ${this.maxChars}-character injection budget. Trim it with /memory-pin so every rule stays active.`] : []),
-      "</standing-instructions>",
-    ];
-    return { block: lines.join("\n"), injectedCount: injected.length, omittedCount };
+    return { injectedCount, omittedCount: this.instructions.length - injectedCount };
   }
-
-  formatForSystemPrompt(): string { return this.render().block; }
 
   private async mutate(change: (cur: string[]) => { next?: string[]; message?: string; error?: string }): Promise<StandingInstructionResult> {
     const write = async (): Promise<StandingInstructionResult> => {

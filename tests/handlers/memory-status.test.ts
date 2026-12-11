@@ -27,7 +27,7 @@ async function tempDir(t: test.TestContext): Promise<string> {
 function makeDeps(dataRoot: string, db: DatabaseManager, now?: () => number): MemoryStatusDeps {
   const history = new MemoryHistory(dataRoot);
   const globalStore = new TopicStore(path.join(dataRoot, "global"), history);
-  const globalStanding = new StandingInstructions(globalStore.standingFile, undefined, undefined, undefined, history);
+  const globalStanding = new StandingInstructions(globalStore.standingFile, undefined, undefined, history);
   return {
     dataRoot,
     globalStore,
@@ -36,7 +36,7 @@ function makeDeps(dataRoot: string, db: DatabaseManager, now?: () => number): Me
       const id = projectId(cwd);
       if (!id) return undefined;
       const store = new TopicStore(path.join(dataRoot, "projects", id), history);
-      return { id, store, standing: new StandingInstructions(store.standingFile, undefined, undefined, undefined, history) };
+      return { id, store, standing: new StandingInstructions(store.standingFile, undefined, undefined, history) };
     },
     history,
     db,
@@ -129,6 +129,13 @@ test("/memory-status reports counts, Auto-Dream state, history HEAD, session ind
     await saveAutoDreamConfig(dataRoot, { enabled: true, promoteGlobal: true, reasoning: "high" });
     const explicitReasoningReport = await formatMemoryStatus(repo, deps);
     assert.match(explicitReasoningReport, /Auto-Dream: enabled \(follow session model, reasoning: high, global promotion: on\)/);
+
+    // Closed DatabaseManager must read an existing sessions.db strictly read-only (no write handle opened).
+    db.close();
+    const unopenedDb = new DatabaseManager(dataRoot);
+    const readOnlyReport = await formatMemoryStatus(repo, makeDeps(dataRoot, unopenedDb, () => Date.parse("2026-12-09T10:00:00Z")));
+    assert.match(readOnlyReport, /Session index: 1 sessions, 1 messages/);
+    assert.equal(unopenedDb.getLastRecovery(), null);
   } finally {
     db.close();
   }

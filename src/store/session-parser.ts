@@ -10,7 +10,7 @@ export interface ParsedSession {
   messages: ParsedMessage[];
 }
 
-export interface ParsedMessage {
+interface ParsedMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -113,29 +113,17 @@ export function isSessionFile(filePath: string): boolean {
   }
 }
 
-function matchesExclude(name: string, patterns: string[]): boolean {
-  return patterns.some((p) => {
-    const norm = p.trim();
-    if (!norm.includes('*')) return norm === name;
-    return new RegExp(`^${norm.split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(name);
-  });
-}
-
-export function getSessionFiles(sessionsDir: string, projectDir?: string, excludeDirs: string[] = [], sessionOnly = false): string[] {
-  const target = projectDir ? path.join(sessionsDir, projectDir) : sessionsDir;
-  if (!fs.existsSync(target)) return [];
-  const recursive = !projectDir;
+export function getSessionFiles(sessionsDir: string): string[] {
+  if (!fs.existsSync(sessionsDir)) return [];
   const out: string[] = [];
-  for (const entry of fs.readdirSync(target)) {
-    const full = path.join(target, entry);
+  for (const entry of fs.readdirSync(sessionsDir)) {
+    const full = path.join(sessionsDir, entry);
     const stat = fs.statSync(full);
     if (stat.isDirectory()) {
-      if (recursive && !matchesExclude(entry, excludeDirs)) {
-        for (const f of fs.readdirSync(full)) if (f.endsWith('.jsonl')) out.push(path.join(full, f));
-      }
+      for (const f of fs.readdirSync(full)) if (f.endsWith('.jsonl')) out.push(path.join(full, f));
     } else if (stat.isFile() && entry.endsWith('.jsonl')) {
       out.push(full);
     }
   }
-  return sessionOnly ? out.filter(isSessionFile) : out;
+  return out;
 }

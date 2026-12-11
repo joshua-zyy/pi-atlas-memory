@@ -8,7 +8,7 @@ import {
   autoDreamJournalPath,
   autoDreamStatePath,
   isProjectEligible,
-  parseAutoDreamResponse,
+  parseAutoDreamPayload,
   registerAutoDream,
   runProjectAutoDream,
   type AutoDreamModelRef,
@@ -421,7 +421,7 @@ test("model call does not hold the history lock; an intervening commit makes the
 test("auto-dream commits write + patch in one commit, omits STANDING.md, ignores runtime state in Git, and supports undo", async t => {
   const { f, project, projectDir, history, store } = await setupProjectFixture(t);
   await store.create("build", "Build guide", "Run npm test.");
-  const pins = new StandingInstructions(store.standingFile, undefined, undefined, undefined, history);
+  const pins = new StandingInstructions(store.standingFile, undefined, undefined, history);
   await pins.add("SECRET_STANDING_RULE_DO_NOT_SEND");
 
   const mock = mockRegistry(async () => ({
@@ -491,7 +491,7 @@ test("auto-dream commits write + patch in one commit, omits STANDING.md, ignores
   assert.equal(mock.calls, 1);
 
   const cursorBytes = await fs.readFile(path.join(projectDir, "dream-cursor.json"));
-  await history.undo(outcome.sha);
+  await history.undoWithDetails(outcome.sha);
   assert.match(await store.read("build"), /Run npm test\.$/);
   await assert.rejects(store.read("migrations"), /not found/);
   assert.deepEqual(await fs.readFile(path.join(projectDir, "dream-cursor.json")), cursorBytes);
@@ -564,26 +564,26 @@ test("rejects error, length, empty, and toolCall responses without advancing cur
   }
 });
 
-test("parseAutoDreamResponse accepts a single JSON markdown fence but rejects surrounding prose", () => {
+test("parseAutoDreamPayload accepts a single JSON markdown fence but rejects surrounding prose", () => {
   const payload = JSON.stringify({
     operations: [{ action: "write", topic: "build-and-ci", summary: "Run checks.", content: "Run npm run check.", evidence: ["[1111aaaa:L3]"] }],
   });
 
-  const jsonFenced = parseAutoDreamResponse(
+  const jsonFenced = parseAutoDreamPayload(
     { stopReason: "stop", content: [{ type: "text", text: `\`\`\`json\n${payload}\n\`\`\`` }] },
     ["[1111aaaa:L3]"],
-  );
+  ).operations;
   assert.equal(jsonFenced.length, 1);
   assert.equal(jsonFenced[0].topic, "build-and-ci");
 
-  const plainFenced = parseAutoDreamResponse(
+  const plainFenced = parseAutoDreamPayload(
     { stopReason: "stop", content: [{ type: "text", text: "```\r\n{\"operations\":[]}\r\n```" }] },
     ["[1111aaaa:L3]"],
-  );
+  ).operations;
   assert.deepEqual(plainFenced, []);
 
   assert.throws(
-    () => parseAutoDreamResponse(
+    () => parseAutoDreamPayload(
       { stopReason: "stop", content: [{ type: "text", text: `Here is the result:\n\`\`\`json\n${payload}\n\`\`\`` }] },
       ["[1111aaaa:L3]"],
     ),
@@ -922,5 +922,28 @@ test("Auto-Dream inherits session thinking level by default, honors explicit ove
     await waitFor(notified, "inherited thinking level auto-dream commit");
     assert.equal(mock.lastOptions?.reasoning, "medium");
     assert.equal("maxTokens" in (mock.lastOptions ?? {}), false);
+  }
+
+  // 5) Corrupted runtime state JSON enters backoff instead of silently wiping cooldown/backoff.
+  {
+    const { f, project, history } = await setupProjectFixture(t);
+    const stateFile = autoDreamStatePath(f.dataRoot, project);
+    await fs.mkdir(path.dirname(stateFile), { recursive: true });
+    await fs.writeFile(stateFile, "{corrupt json", "utf8");
+    const mock = mockRegistry(emptyOk);
+    const outcome = await runProjectAutoDream({
+      dataRoot: f.dataRoot,
+      sessionsDir: f.sessionsDir,
+      cwd: f.cwd,
+      project,
+      currentSessionId: "current-session",
+      history,
+      config: makeConfig(),
+      modelRegistry: mock.registry,
+      now: NOW,
+    });
+    assert.equal(outcome.status, "failed");
+    assert.match(outcome.reason, /runtime-state-corrupt/);
+    assert.equal(mock.calls, 0);
   }
 });

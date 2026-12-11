@@ -51,7 +51,7 @@ export async function runTrackAThroughput(root: string) {
     sessionsDir,
     target: { scope: "project", cwd: repoDir, project, dir: path.join(dataRoot, "projects", project) },
     currentSessionId: "active-session", instructions: "Benchmark collector", now: NOW,
-    includeStanding: false, asyncGit: true, countTarget: 5,
+    includeStanding: false, countTarget: 5,
   });
   return {
     ...counts,

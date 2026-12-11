@@ -75,17 +75,13 @@ describe('session-parser', () => {
     }
   });
 
-  it('getSessionFiles enumerates projects, filters by projectDir, and honors excludeDirs globs', () => {
+  it('getSessionFiles enumerates project JSONL files and skips non-JSONL files', () => {
     assert.deepStrictEqual(getSessionFiles('/nonexistent/path'), []);
     write('sessions/project-a/s1.jsonl', `${hdr('s1')}\n`);
     write('sessions/project-a/s2.jsonl', `${hdr('s2')}\n`);
     write('sessions/project-a/ignore.txt', '{}');
-    write('sessions/artifacts-x/a.jsonl', `${hdr('a')}\n`);
-    write('sessions/drop/b.jsonl', `${hdr('b')}\n`);
+    write('sessions/project-b/b.jsonl', `${hdr('b')}\n`);
     const root = path.join(tmpDir, 'sessions');
-    assert.strictEqual(getSessionFiles(root).length, 4);
-    assert.strictEqual(getSessionFiles(root, 'project-a').length, 2);
-    assert.strictEqual(getSessionFiles(root, undefined, ['drop', 'artifacts-*']).length, 2);
-    assert.strictEqual(getSessionFiles(root, 'drop', ['drop']).length, 1);
+    assert.strictEqual(getSessionFiles(root).length, 3);
   });
 });

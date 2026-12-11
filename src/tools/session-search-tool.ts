@@ -12,7 +12,6 @@ interface SearchResult {
   success: boolean;
   count?: number;
   message?: string;
-  output?: string;
   outputChars?: number;
   outputTruncated?: boolean;
   snippetChars?: number;
@@ -96,8 +95,7 @@ export function registerSessionSearchTool(
         const emptyMsg = defaultProjectRoot
           ? 'No matching past session messages found in the current project. Pass allProjects: true to search across all projects.'
           : 'No matching past session messages found.';
-        const out = capOutput(emptyMsg);
-        return textReply(out.text, { success: true, count: 0, message: out.text, outputChars: out.text.length, outputTruncated: out.truncated });
+        return textReply(emptyMsg, { success: true, count: 0, message: emptyMsg, outputChars: emptyMsg.length, outputTruncated: false });
       }
 
       const blocks = [`Found ${results.length} results for "${args.query}":`];

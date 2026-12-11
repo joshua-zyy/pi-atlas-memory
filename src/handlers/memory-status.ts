@@ -47,10 +47,12 @@ function formatAutoDreamHeader(
 
 function readSessionIndexSummary(db: DatabaseManager): string {
   if (!db.exists()) return "not created yet";
-  const raw = db.getDb();
-  const sessions = (raw.prepare("SELECT COUNT(*) AS count FROM sessions").get() as { count?: number } | undefined)?.count ?? 0;
-  const messages = (raw.prepare("SELECT COUNT(*) AS count FROM messages").get() as { count?: number } | undefined)?.count ?? 0;
-  return `${sessions} sessions, ${messages} messages`;
+  try {
+    const { sessions, messages } = db.getReadOnlyStats();
+    return `${sessions} sessions, ${messages} messages`;
+  } catch (err) {
+    return `unreadable (${err instanceof Error ? err.message : String(err)})`;
+  }
 }
 
 export async function formatMemoryStatus(cwd: string, deps: MemoryStatusDeps): Promise<string> {
@@ -60,9 +62,9 @@ export async function formatMemoryStatus(cwd: string, deps: MemoryStatusDeps): P
   const gitRepoRoot = repositoryRoot(realCwd);
   const gitCheckout = checkoutRoot(realCwd);
 
-  const [globalTopics, projectTopics, head, globalSkillCount, projectSkillCount] = await Promise.all([
-    deps.globalStore.bodies(),
-    project ? project.store.bodies() : Promise.resolve(undefined),
+  const [globalTopicCount, projectTopicCount, head, globalSkillCount, projectSkillCount] = await Promise.all([
+    deps.globalStore.count(),
+    project ? project.store.count() : Promise.resolve(undefined),
     deps.history.head(),
     deps.globalSkills ? deps.globalSkills.count() : Promise.resolve(undefined),
     project?.skills ? project.skills.count() : Promise.resolve(undefined),
@@ -75,10 +77,10 @@ export async function formatMemoryStatus(cwd: string, deps: MemoryStatusDeps): P
   const globalSkillSuffix = globalSkillCount !== undefined ? `, ${globalSkillCount}/${SKILL_LIMIT} skills` : "";
   lines.push(
     project
-      ? `Project: ${project.id} (${projectTopics!.length}/${TOPIC_LIMIT} topics, ${project.standing.list().length}/${STANDING_MAX_ENTRIES} pins${projectSkillSuffix})`
+      ? `Project: ${project.id} (${projectTopicCount}/${TOPIC_LIMIT} topics, ${project.standing.list().length}/${STANDING_MAX_ENTRIES} pins${projectSkillSuffix})`
       : "Project: none (not in a project directory)",
   );
-  lines.push(`Global: ${globalTopics.length}/${TOPIC_LIMIT} topics, ${deps.globalStanding.list().length}/${STANDING_MAX_ENTRIES} pins${globalSkillSuffix}`);
+  lines.push(`Global: ${globalTopicCount}/${TOPIC_LIMIT} topics, ${deps.globalStanding.list().length}/${STANDING_MAX_ENTRIES} pins${globalSkillSuffix}`);
 
   let autoDreamConfig: AutoDreamConfig | undefined;
   let configError: string | undefined;
@@ -94,17 +96,21 @@ export async function formatMemoryStatus(cwd: string, deps: MemoryStatusDeps): P
   );
 
   if (project) {
-    const state = await readRuntimeState(autoDreamStatePath(deps.dataRoot, project.id));
-    if (state.lastSuccessAt !== undefined || state.lastCommitSha) {
-      const sha = state.lastCommitSha ? state.lastCommitSha.slice(0, 7) : "unknown";
-      const when = state.lastSuccessAt !== undefined ? ` at ${formatTime(state.lastSuccessAt)}` : "";
-      lines.push(`  Last commit: ${sha}${when}`);
-    }
-    if (state.lastStatus === "failed" || (state.retryAfter !== undefined && state.retryAfter > now)) {
-      const retry = state.retryAfter !== undefined && state.retryAfter > now ? ` until ${formatTime(state.retryAfter)}` : "";
-      const count = state.consecutiveFailures ? ` (failures: ${state.consecutiveFailures})` : "";
-      const detail = state.lastError ? `: ${state.lastError.replace(/\s+/g, " ").trim()}` : "";
-      lines.push(`  Last failure${retry}${count}${detail}`);
+    try {
+      const state = await readRuntimeState(autoDreamStatePath(deps.dataRoot, project.id));
+      if (state.lastSuccessAt !== undefined || state.lastCommitSha) {
+        const sha = state.lastCommitSha ? state.lastCommitSha.slice(0, 7) : "unknown";
+        const when = state.lastSuccessAt !== undefined ? ` at ${formatTime(state.lastSuccessAt)}` : "";
+        lines.push(`  Last commit: ${sha}${when}`);
+      }
+      if (state.lastStatus === "failed" || (state.retryAfter !== undefined && state.retryAfter > now)) {
+        const retry = state.retryAfter !== undefined && state.retryAfter > now ? ` until ${formatTime(state.retryAfter)}` : "";
+        const count = state.consecutiveFailures ? ` (failures: ${state.consecutiveFailures})` : "";
+        const detail = state.lastError ? `: ${state.lastError.replace(/\s+/g, " ").trim()}` : "";
+        lines.push(`  Last failure${retry}${count}${detail}`);
+      }
+    } catch (err) {
+      lines.push(`  Last failure: invalid runtime state (${err instanceof Error ? err.message : String(err)})`);
     }
   }
 

@@ -9,7 +9,7 @@ import {
   normalizeNaturalLanguageFts5Query,
 } from './fts-query.js';
 
-export interface SessionSearchResult {
+interface SessionSearchResult {
   sessionId: string;
   project: string;
   role: string;
@@ -18,7 +18,7 @@ export interface SessionSearchResult {
   snippet: string;
 }
 
-export interface SessionSearchOptions {
+interface SessionSearchOptions {
   limit?: number;
   project?: string;
   projectRoot?: string;
@@ -38,8 +38,9 @@ function diversifyBySession(rows: RankedRow[], limit: number): SessionSearchResu
   const seenMsg = new Set<string>();
   const unique: RankedRow[] = [];
   for (const row of rows) {
-    if (seenMsg.has(row.messageId)) continue;
-    seenMsg.add(row.messageId);
+    const key = `${row.sessionId}\0${row.messageId}`;
+    if (seenMsg.has(key)) continue;
+    seenMsg.add(key);
     unique.push(row);
   }
   const perSession = new Map<string, number>();
@@ -94,11 +95,11 @@ export function searchSessions(dbManager: DatabaseManager, query: string, option
     if (excludeSessionId) { conds.push('s.id != ?'); params.push(excludeSessionId); }
 
     const sql = match.type === 'fts'
-      ? `SELECT m.id, m.session_id, s.project, m.role, m.content, m.timestamp, m.content as snippet FROM message_fts JOIN messages m ON m.rowid = message_fts.rowid JOIN sessions s ON s.id = m.session_id WHERE ${conds.join(' AND ')} ORDER BY bm25(message_fts) ASC, m.timestamp DESC LIMIT ?`
-      : `SELECT m.id, m.session_id, s.project, m.role, m.content, m.timestamp, m.content as snippet FROM messages m JOIN sessions s ON s.id = m.session_id WHERE ${conds.join(' AND ')} ORDER BY m.timestamp DESC LIMIT ?`;
+      ? `SELECT m.id, m.session_id, s.project, m.role, m.content, m.timestamp FROM message_fts JOIN messages m ON m.rowid = message_fts.rowid JOIN sessions s ON s.id = m.session_id WHERE ${conds.join(' AND ')} ORDER BY bm25(message_fts) ASC, m.timestamp DESC LIMIT ?`
+      : `SELECT m.id, m.session_id, s.project, m.role, m.content, m.timestamp FROM messages m JOIN sessions s ON s.id = m.session_id WHERE ${conds.join(' AND ')} ORDER BY m.timestamp DESC LIMIT ?`;
     try {
-      const rows = dbManager.withCorruptionRecovery(() => dbManager.getDb().prepare(sql).all(...params, maxRows)) as Array<{ id: string; session_id: string; project: string; role: string; content: string; timestamp: string; snippet: string }>;
-      return rows.map((r) => ({ messageId: r.id, sessionId: r.session_id, project: r.project, role: r.role, content: r.content, timestamp: r.timestamp, snippet: r.snippet }));
+      const rows = dbManager.withCorruptionRecovery(() => dbManager.getDb().prepare(sql).all(...params, maxRows)) as Array<{ id: string; session_id: string; project: string; role: string; content: string; timestamp: string }>;
+      return rows.map((r) => ({ messageId: r.id, sessionId: r.session_id, project: r.project, role: r.role, content: r.content, timestamp: r.timestamp, snippet: r.content }));
     } catch (err) {
       if (match.type === 'fts' && !DatabaseManager.isCorruptionError(err) && isFts5QueryError(err)) { ftsParseError = true; return []; }
       throw err;

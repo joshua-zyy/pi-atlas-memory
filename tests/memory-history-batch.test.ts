@@ -48,7 +48,7 @@ test("commitBatch writes topics and cursor in a single commit, refreshes MEMORY.
   assert.match(indexText, /release\.md.*Release checklist/);
 
   const cursorBytes = await fs.readFile(path.join(projectDir, "dream-cursor.json"));
-  await h.undo(sha);
+  await h.undoWithDetails(sha);
   assert.match(await store.read("build"), /Run npm test\.$/);
   await assert.rejects(store.read("release"), /not found/);
   assert.deepEqual(await fs.readFile(path.join(projectDir, "dream-cursor.json")), cursorBytes);

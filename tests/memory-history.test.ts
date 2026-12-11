@@ -41,7 +41,7 @@ test("explicit confirmation records only the pre-existing source files; every wr
   const global = new TopicStore(path.join(f.dataRoot, "global"), h);
   const projectDir = path.join(f.dataRoot, "projects", "fixture-a");
   const project = new TopicStore(projectDir, h);
-  const pins = new StandingInstructions(global.standingFile, undefined, undefined, undefined, h);
+  const pins = new StandingInstructions(global.standingFile, undefined, undefined, h);
   await global.create("one", "One", "First");
   await project.create("two", "Two", "Second");
   await fs.writeFile(path.join(f.dataRoot, "sessions.db-wal"), "isolated fixture");
@@ -59,7 +59,7 @@ test("explicit confirmation records only the pre-existing source files; every wr
   assert.match(await h.list(), /memory: patch global\/topics\/one.md/);
   assert.equal((await pins.add("Use the documented build steps")).success, true);
   assert.match(await h.list(), /memory: pin global\/STANDING.md/);
-  await h.undo(await head(h));
+  await h.undoWithDetails(await head(h));
   let pinCommand!: Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
   registerStandingPinCommand({ registerCommand: (_name, command) => { pinCommand = command.handler; } }, pins, () => undefined);
   const listed: string[] = [];
@@ -69,7 +69,7 @@ test("explicit confirmation records only the pre-existing source files; every wr
   checkpoint.files["one.jsonl"] = { id: "one", lastLine: 3, size: 200, mtimeMs: NOW, complete: true };
   await markDreamCheckpoint(projectDir, checkpoint, h);
   const cursorCommit = await head(h);
-  await assert.rejects(h.undo(cursorCommit), /not rewound/);
+  await assert.rejects(h.undoWithDetails(cursorCommit), /not rewound/);
   await project.delete("two");
   const deletion = await head(h);
   await yes.run("memory-undo", "--list");
@@ -77,8 +77,8 @@ test("explicit confirmation records only the pre-existing source files; every wr
   await yes.run("memory-undo", deletion.slice(0, 10));
   assert.match(yes.notes.at(-1)!, /Undid memory commit/);
   assert.match(await fs.readFile(path.join(projectDir, "MEMORY.md"), "utf8"), /two\.md/);
-  await assert.rejects(h.undo(deletion), /already been undone/);
-  await assert.rejects(h.undo(await head(h)), /previous undo commits/);
+  await assert.rejects(h.undoWithDetails(deletion), /already been undone/);
+  await assert.rejects(h.undoWithDetails(await head(h)), /previous undo commits/);
   assert.equal((await readDreamCursor(projectDir, NOW)).files["one.jsonl"].lastLine, 3);
   assert.equal(await memoryGit(f.dataRoot, "status", "--porcelain"), "");
 });
@@ -96,16 +96,16 @@ test("dirty worktrees and conflicting inverse patches do not overwrite memory or
   const newest = await head(h);
   const saved = await fs.readFile(file, "utf8");
   await fs.writeFile(file, `${saved}\nHand edit`);
-  await assert.rejects(h.undo(newest), /uncommitted changes/);
+  await assert.rejects(h.undoWithDetails(newest), /uncommitted changes/);
   await assert.rejects(store.create("another", "Another", "Not saved"), /uncommitted changes/);
   assert.match(await fs.readFile(file, "utf8"), /Hand edit/);
   await fs.writeFile(file, saved);
-  await assert.rejects(h.undo(older), /conflicts.*nothing was changed/i);
+  await assert.rejects(h.undoWithDetails(older), /conflicts.*nothing was changed/i);
   assert.equal(await fs.readFile(file, "utf8"), saved);
   assert.equal(await memoryGit(f.dataRoot, "status", "--porcelain"), "");
   assert.equal(await head(h), newest);
-  await h.undo(newest);
-  await h.undo(older);
+  await h.undoWithDetails(newest);
+  await h.undoWithDetails(older);
   assert.match(await store.read("one"), /First$/);
 });
 
@@ -140,7 +140,7 @@ test("undo of a mixed commit restores its topic and keeps the newer Dream cursor
   const bytes = await fs.readFile(cursor);
   await memoryGit(f.dataRoot, "add", "--", "global/topics/one.md", "global/dream-cursor.json");
   await memoryGit(f.dataRoot, "commit", "-m", "mixed fixture commit");
-  await h.undo(await head(h));
+  await h.undoWithDetails(await head(h));
   assert.deepEqual(await fs.readFile(cursor), bytes);
   assert.match(await fs.readFile(path.join(dir, "MEMORY.md"), "utf8"), /Original/);
 });

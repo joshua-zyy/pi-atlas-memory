@@ -135,6 +135,26 @@ test("real extension wiring: scope, mixed Top-3 recall, literal patch and frozen
     assert.deepEqual(prompt(), original);
     const index = await fs.readFile(path.join(root, "pi-atlas-memory", "projects", projectId(cwd)!, "MEMORY.md"), "utf8");
     assert.doesNotMatch(index, /pr-workflow/);
+    await t.test("invalid config.json disables Auto-Dream without breaking tool or status command registration", async () => {
+      const cfgPath = path.join(root, "pi-atlas-memory", "config.json");
+      await fs.writeFile(cfgPath, '{"autoDream":{"enabled":true,"reasoning":"invalid-level"}}');
+      const warnOrig = console.warn;
+      const warnings: string[] = [];
+      console.warn = (...a: unknown[]) => warnings.push(a.map(String).join(" "));
+      try {
+        const t2 = new Map(), c2 = new Map();
+        extension({
+          registerTool: tool => t2.set(tool.name, tool),
+          registerCommand: (name, command) => c2.set(name, command),
+          on: () => {},
+        } as any);
+        assert.ok(t2.has("memory_read") && c2.has("memory-status"));
+        assert.ok(warnings.some(w => /Ignoring invalid config\.json for Auto-Dream/.test(w)));
+      } finally {
+        console.warn = warnOrig;
+        await fs.rm(cfgPath, { force: true });
+      }
+    });
   } finally {
     await handlers.get("session_shutdown")({}, ctx);
   }

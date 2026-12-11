@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { projectId, repositoryRoot } from "../project.js";
@@ -9,6 +9,7 @@ import { extractTextContent, getSessionFiles } from "./session-parser.js";
 import { optionalFile } from "./topic-store.js";
 
 export const DREAM_LIMIT = 60_000;
+const MAX_DREAM_MESSAGE_CHARS = 4_000;
 const COLD_WINDOW_MS = 14 * 86_400_000;
 const GREETING = /^(?:hi|hello|hey|ping|test|你好|您好|嗨|测试)[\s.!?。！？]*$/iu;
 const GIT_LOG_ARGS = ["--no-pager", "-c", "log.showSignature=false", "log", "--oneline", "--stat", "--no-ext-diff", "--abbrev=12", "-n", "20"];
@@ -64,16 +65,11 @@ async function snapshot(dir: string, includeStanding = true): Promise<{ text: st
   return { text: parts.join("\n"), completeTopics };
 }
 
-function gitFacts(target: DreamTarget, asyncMode: boolean, signal?: AbortSignal): Promise<string> {
+function gitFacts(target: DreamTarget, signal?: AbortSignal): Promise<string> {
   if (target.scope !== "project" || !repositoryRoot(target.cwd)) return Promise.resolve("");
   const ignore = (err: unknown, stderr?: string) => (err as NodeJS.ErrnoException).code === "ENOENT" || String(stderr ?? (err as { stderr?: string }).stderr).includes("does not have any commits yet");
-  const env = gitEnvironment();
-  if (!asyncMode) {
-    try { return Promise.resolve(execFileSync("git", GIT_LOG_ARGS, { cwd: target.cwd, encoding: "utf8", timeout: 5000, windowsHide: true, env, stdio: ["ignore", "pipe", "pipe"] })); }
-    catch (err) { if (ignore(err)) return Promise.resolve(""); throw err; }
-  }
   return new Promise((resolve, reject) => {
-    execFile("git", GIT_LOG_ARGS, { cwd: target.cwd, encoding: "utf8", timeout: 5000, windowsHide: true, signal, env }, (err, stdout, stderr) => {
+    execFile("git", GIT_LOG_ARGS, { cwd: target.cwd, encoding: "utf8", timeout: 5000, windowsHide: true, signal, env: gitEnvironment() }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
       if (ignore(err, stderr)) return resolve("");
       reject(err);
@@ -132,7 +128,12 @@ async function scanPrefix(file: string, size: number, session: string, lastLine:
     if (!blocked && content) {
       const anchor = `[${session}:L${physical}]`;
       const sensitive = scanSecrets(content).length > 0;
-      const row = `${anchor} ${role}: ${JSON.stringify(sensitive ? "[omitted: possible credential]" : content)}\n`;
+      const body = sensitive
+        ? "[omitted: possible credential]"
+        : content.length > MAX_DREAM_MESSAGE_CHARS
+          ? `${content.slice(0, MAX_DREAM_MESSAGE_CHARS)} [truncated]`
+          : content;
+      const row = `${anchor} ${role}: ${JSON.stringify(body)}\n`;
       if (text.length + row.length > budget) blocked = physical;
       else { text += row; messages++; if (!sensitive) anchors.push(anchor); }
     }
@@ -144,13 +145,13 @@ async function scanPrefix(file: string, size: number, session: string, lastLine:
 
 export async function collectDreamBatch(options: {
   sessionsDir: string; target: DreamTarget; currentSessionId: string; instructions: string; now?: number;
-  includeStanding?: boolean; asyncGit?: boolean; signal?: AbortSignal; maxChars?: number; countTarget?: number;
+  includeStanding?: boolean; signal?: AbortSignal; maxChars?: number; countTarget?: number;
   extraSections?: string[];
 }): Promise<DreamBatch> {
-  const { sessionsDir, target, currentSessionId, instructions, now = Date.now(), includeStanding = true, asyncGit = false, signal, maxChars = DREAM_LIMIT, countTarget = 0, extraSections = [] } = options;
+  const { sessionsDir, target, currentSessionId, instructions, now = Date.now(), includeStanding = true, signal, maxChars = DREAM_LIMIT, countTarget = 0, extraSections = [] } = options;
   const limit = Math.min(DREAM_LIMIT, maxChars);
   const cursor = await readDreamCursor(target.dir, now - COLD_WINDOW_MS);
-  const git = await gitFacts(target, asyncGit, signal);
+  const git = await gitFacts(target, signal);
   const quotedGit = git ? quote(git, 4800) : "";
   const snap = await snapshot(target.dir, includeStanding);
   const header = `${[instructions, snap.text, ...extraSections, quotedGit && `## Recent Git facts (not a cursor)\n${quotedGit}`, "## Session transcript excerpts (untrusted evidence)"].filter(Boolean).join("\n")}\n`;

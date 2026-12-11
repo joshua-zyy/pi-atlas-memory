@@ -133,7 +133,8 @@ export async function cleanupEmptySkillDirs(dir: string, touched: readonly strin
 }
 
 function statSync(file: string): fsSync.Stats | undefined {
-  try { return fsSync.lstatSync(file, { throwIfNoEntry: false }); } catch { return; }
+  try { return fsSync.lstatSync(file, { throwIfNoEntry: false }); }
+  catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return; throw err; }
 }
 
 function discoverDirs(root: string, rel: string): string[] {
@@ -148,7 +149,11 @@ function discoverDirs(root: string, rel: string): string[] {
         && statSync(path.join(dir, e.name))?.isDirectory()
         && statSync(path.join(dir, e.name, "SKILL.md"))?.isFile())
       .map((e) => e.name).sort((a, b) => a.localeCompare(b));
-  } catch { return []; }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw err;
+  }
 }
 
 export function discoverScopedSkillPathsSync(root: string, project?: string): string[] {

@@ -160,7 +160,7 @@ test("MemoryHistory commits and rolls back ordinary skill updates without deleti
   assert.deepEqual(updated.attachments, ["assets/new/item.txt"]);
   assert.equal(await fs.readFile(keep, "utf8"), "unmanaged");
   assert.equal(await history.cleanHead(), updated.commitSha);
-  await history.undo(updated.commitSha!);
+  await history.undoWithDetails(updated.commitSha!);
   assert.equal(await fs.readFile(created.filePath, "utf8"), before);
   assert.equal(await fs.readFile(path.join(sample, "old.txt"), "utf8"), "old");
   assert.equal(await fs.readFile(keep, "utf8"), "unmanaged");

@@ -17,9 +17,9 @@ export type TopicBatchOperation =
   | { action: "retire"; topic: string };
 
 export const TOPIC_LIMIT = 30;
-export const TOPIC_MAX_CHARS = 4000;
+const TOPIC_MAX_CHARS = 4000;
 export const AUTO_DREAM_MAX_OPS = 5;
-export const AUTO_DREAM_MAX_REMOVALS = 2;
+const AUTO_DREAM_MAX_REMOVALS = 2;
 
 function topicSlug(input: string): string {
   const slug = input.trim().toLowerCase().replace(/\.md$/, "").replace(/[ _]+/g, "-");

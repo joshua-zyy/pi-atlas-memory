@@ -20,7 +20,7 @@ describe('session live indexing handler', () => {
 
   it('defers indexing, coalesces concurrent events, and appends on resumed sessions', async () => {
     const entries = [entry('e1', 'user', 'first')];
-    const cbs: (() => void)[] = [], state: SessionLiveIndexState = { inProgress: false, promise: null };
+    const cbs: (() => void)[] = [], state: SessionLiveIndexState = { promise: null };
     const s = snap(entries);
 
     assert.equal(scheduleLiveSessionIndex(dbManager, s, { state, delayMs: 0, setTimeoutFn: (cb) => (cbs.push(cb), 0) }), true);
@@ -40,11 +40,11 @@ describe('session live indexing handler', () => {
   });
 
   it('handles errors best-effort, recovers from SQLite corruption once, and honors close/shutdown wait (#313)', async () => {
-    const state: SessionLiveIndexState = { inProgress: false, promise: null };
+    const state: SessionLiveIndexState = { promise: null };
     const errors: unknown[] = [];
     scheduleLiveSessionIndex(dbManager, snap([]), { state, delayMs: 0, setTimeoutFn: (cb) => (queueMicrotask(cb), 0), indexLiveSessionFn: () => { throw new Error('boom'); }, onError: (e) => errors.push(e) });
     await state.promise;
-    assert.equal(state.inProgress, false);
+    assert.equal(state.promise, null);
     assert.match(String(errors[0]), /boom/);
 
     dbManager.getDb();
@@ -60,10 +60,10 @@ describe('session live indexing handler', () => {
     assert.equal(dbManager.getLastRecovery()?.strategy, 'reused');
 
     let done!: () => void;
-    const resolving: SessionLiveIndexState = { inProgress: true, promise: new Promise<void>((r) => { done = r; }) };
+    const resolving: SessionLiveIndexState = { promise: new Promise<void>((r) => { done = r; }) };
     setTimeout(done, 5);
-    assert.equal(await waitForLiveSessionIndex(100, resolving), true);
-    assert.equal(await waitForLiveSessionIndex(5, { inProgress: true, promise: new Promise(() => {}) }), false);
+    assert.equal(await waitForLiveSessionIndex(resolving, 100), true);
+    assert.equal(await waitForLiveSessionIndex({ promise: new Promise(() => {}) }, 5), false);
 
     closeLiveSessionIndex(state);
     assert.equal(scheduleLiveSessionIndex(dbManager, snap([entry('e1', 'user', 'late')]), { state, delayMs: 0 }), false);

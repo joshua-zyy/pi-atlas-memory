@@ -10,7 +10,7 @@ export const DREAM_PENDING_ENTRY = "pi-atlas-memory-dream-pending";
 export const isDreamReviewEntry = (customType?: string): boolean =>
   customType === DREAM_REVIEW_ENTRY || customType === "pi-claude-memory-dream-review";
 
-export interface DreamPosition { id: string; lastLine: number; size: number; mtimeMs: number; complete: boolean; }
+interface DreamPosition { id: string; lastLine: number; size: number; mtimeMs: number; complete: boolean; }
 interface DreamCursor { since: number; files: Record<string, DreamPosition>; }
 export interface DreamCheckpoint extends DreamCursor { base: string; }
 

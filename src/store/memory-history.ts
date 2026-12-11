@@ -10,9 +10,9 @@ interface JournalEntry { path: string; before: string | null; after: string | nu
 export interface BatchJournal { version: 1; baselineHead: string; commitSubject: string; files: JournalEntry[]; }
 interface BatchOptions {
   journalFile: string; subject: string; files: BatchFileWrite[]; expectedHead?: string;
-  verify?: () => Promise<void>; signal?: AbortSignal;
+  signal?: AbortSignal;
 }
-type SkillBatchOptions = Omit<BatchOptions, "journalFile" | "verify"> & { scopePrefix: string; skillName: string; journalFile?: string };
+type SkillBatchOptions = Omit<BatchOptions, "journalFile"> & { scopePrefix: string; skillName: string; journalFile?: string };
 type Recovery = "none" | "cleaned" | "recovered";
 type BatchPolicy = Readonly<{
   label: "Auto-Dream" | "skill";
@@ -238,7 +238,6 @@ export class MemoryHistory {
       await this.requireHistory();
       if (policy.skillDir) await this.syncExcludeLocked();
       await this.recoverLocked(journalFile, policy);
-      await options.verify?.();
       await this.clean();
       const head = await this.currentHead();
       if (expectedHead !== undefined && head !== expectedHead) {
@@ -256,12 +255,12 @@ export class MemoryHistory {
         files.push({ path: rel, before, after: content });
       }
       if (policy.skillDir) checkSkillPathConflicts(seen);
-      if (signal?.aborted) throw Object.assign(new Error("Skill save aborted before writing."), { name: "AbortError" });
+      if (signal?.aborted) throw Object.assign(new Error(`${policy.label} aborted before writing.`), { name: "AbortError" });
       const journal: BatchJournal = { version: 1, baselineHead: head, commitSubject: subject, files };
       await writeSourceFile(journalFile, `${JSON.stringify(journal, null, 2)}\n`);
       if (signal?.aborted) {
         await fs.rm(journalFile, { force: true });
-        throw Object.assign(new Error("Skill save aborted before writing."), { name: "AbortError" });
+        throw Object.assign(new Error(`${policy.label} aborted before writing.`), { name: "AbortError" });
       }
       try {
         await this.apply(policy, files, "after");
@@ -281,7 +280,7 @@ export class MemoryHistory {
     });
   }
 
-  commitBatch(options: Omit<BatchOptions, "signal"> & { expectedHead: string }): Promise<string> {
+  commitBatch(options: BatchOptions & { expectedHead: string }): Promise<string> {
     return this.commitTransaction(DREAM, options);
   }
 
@@ -375,6 +374,4 @@ export class MemoryHistory {
       return { target, files, touchedSkills: skillDirs.size > 0 };
     });
   }
-
-  async undo(requested: string): Promise<string> { return (await this.undoWithDetails(requested)).target; }
 }

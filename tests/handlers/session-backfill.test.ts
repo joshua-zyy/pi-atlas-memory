@@ -24,7 +24,7 @@ describe('session backfill handler', () => {
 
   it('defers backfill, stays idempotent with indexAllSessions, and skips when fresh', async () => {
     writeSession(sessionsDir, 'project-a', 's1');
-    const cbs: (() => void)[] = [], state: SessionBackfillState = { inProgress: false, promise: null };
+    const cbs: (() => void)[] = [], state: SessionBackfillState = { promise: null };
 
     assert.equal(scheduleSessionBackfill(dbManager, sessionsDir, { state, setTimeoutFn: (cb) => (cbs.push(cb), 0) }), true);
     assert.equal(dbManager.getStats().sessions, 0);
@@ -41,8 +41,8 @@ describe('session backfill handler', () => {
     assert.equal(scheduleSessionBackfill(dbManager, sessionsDir, { state, setTimeoutFn: () => 0 }), false);
   });
 
-  it('warns without stamping on startup limit, swallows indexer errors, propagates retentionCutoffMs, and awaits joinSessionBackfill', async () => {
-    const state: SessionBackfillState = { inProgress: false, promise: null };
+  it('warns without stamping on startup limit, swallows indexer errors, and awaits joinSessionBackfill', async () => {
+    const state: SessionBackfillState = { promise: null };
     const notes: { message: string; level: string }[] = [];
     let touched = false;
 
@@ -60,12 +60,7 @@ describe('session backfill handler', () => {
       notify: (message, level) => notes.push({ message, level }), setTimeoutFn: (cb) => (queueMicrotask(cb), 0),
     });
     await joinSessionBackfill(state);
-    assert.equal(state.inProgress, false);
+    assert.equal(state.promise, null);
     assert.match(notes[1].message, /Session backfill failed: boom/);
-
-    let receivedCutoff: number | undefined;
-    const cutoff = Date.now() - 30 * 86_400_000;
-    assert.equal(scheduleSessionBackfill(dbManager, sessionsDir, { state, retentionCutoffMs: cutoff, needsBackfillFn: (_d, _s, _n, c) => ((receivedCutoff = c), false) }), false);
-    assert.equal(receivedCutoff, cutoff);
   });
 });

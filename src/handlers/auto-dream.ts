@@ -54,12 +54,12 @@ export interface AutoDreamModelRegistry {
     options?: { signal?: AbortSignal; maxTokens?: number; reasoning?: string },
   ): { result(): Promise<AutoDreamModelResult> };
 }
-export type AutoDreamOutcome =
+type AutoDreamOutcome =
   | { status: "skipped"; reason: string; lastError?: string; retryAfter?: number; shouldNotifyBackoff?: boolean }
   | { status: "failed"; reason: string; retryAfter?: number }
   | { status: "committed"; sha: string; operations: number; globalOperations?: number; globalSkipped?: number };
 
-export const autoDreamRuntimeDir = (dataRoot: string) => path.join(dataRoot, "runtime", "auto-dream");
+const autoDreamRuntimeDir = (dataRoot: string) => path.join(dataRoot, "runtime", "auto-dream");
 export const autoDreamStatePath = (dataRoot: string, project: string) => path.join(autoDreamRuntimeDir(dataRoot), `${project}.json`);
 export const autoDreamJournalPath = (dataRoot: string, project: string) => path.join(autoDreamRuntimeDir(dataRoot), `pending-${project}.json`);
 
@@ -80,24 +80,25 @@ export function isProjectEligible(config: AutoDreamConfig, project: string, cwd?
 
 export async function readRuntimeState(file: string): Promise<AutoDreamRuntimeState> {
   const raw = await optionalFile(file);
-  if (!raw) return {};
-  try {
-    const obj = JSON.parse(raw) as Record<string, unknown>;
-    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
-    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-    const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
-    const lastStatus = obj.lastStatus === "committed" || obj.lastStatus === "failed" ? obj.lastStatus : undefined;
-    return {
-      lastAttemptAt: num(obj.lastAttemptAt),
-      lastSuccessAt: num(obj.lastSuccessAt),
-      retryAfter: num(obj.retryAfter),
-      lastStatus,
-      lastError: str(obj.lastError),
-      lastCommitSha: str(obj.lastCommitSha),
-      consecutiveFailures: num(obj.consecutiveFailures),
-      notifiedRetryAfter: num(obj.notifiedRetryAfter),
-    };
-  } catch { return {}; }
+  if (raw === undefined) return {};
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Invalid Auto-Dream runtime state in ${file}: expected a JSON object.`);
+  }
+  const obj = parsed as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
+  const lastStatus = obj.lastStatus === "committed" || obj.lastStatus === "failed" ? obj.lastStatus : undefined;
+  return {
+    lastAttemptAt: num(obj.lastAttemptAt),
+    lastSuccessAt: num(obj.lastSuccessAt),
+    retryAfter: num(obj.retryAfter),
+    lastStatus,
+    lastError: str(obj.lastError),
+    lastCommitSha: str(obj.lastCommitSha),
+    consecutiveFailures: num(obj.consecutiveFailures),
+    notifiedRetryAfter: num(obj.notifiedRetryAfter),
+  };
 }
 
 async function writeRuntimeState(file: string, state: AutoDreamRuntimeState): Promise<void> {
@@ -137,7 +138,7 @@ function parseOperationItem(item: unknown, available: Set<string>, allowDestruct
   throw new Error(`Unsupported Auto-Dream action "${String(op.action)}".`);
 }
 
-export interface AutoDreamPayload {
+interface AutoDreamPayload {
   operations: TopicBatchOperation[];
   globalOperations: TopicBatchOperation[];
   skippedGlobalCount: number;
@@ -179,10 +180,6 @@ export function parseAutoDreamPayload(message: AutoDreamModelResult, anchors: st
     }
   }
   return { operations, globalOperations, skippedGlobalCount };
-}
-
-export function parseAutoDreamResponse(message: AutoDreamModelResult, anchors: string[]): TopicBatchOperation[] {
-  return parseAutoDreamPayload(message, anchors).operations;
 }
 
 async function callModelWithDeadline(
@@ -252,7 +249,9 @@ export async function runProjectAutoDream(options: {
   };
 
   try {
-    const state = await readRuntimeState(stateFile);
+    let state: AutoDreamRuntimeState;
+    try { state = await readRuntimeState(stateFile); }
+    catch (err) { return await backoff({}, `runtime-state-corrupt: ${String(err)}`); }
     if (state.retryAfter !== undefined && now < state.retryAfter) {
       const shouldNotifyBackoff = Boolean(state.lastError) && state.notifiedRetryAfter !== state.retryAfter;
       if (shouldNotifyBackoff) await writeRuntimeState(stateFile, { ...state, notifiedRetryAfter: state.retryAfter });
@@ -309,7 +308,7 @@ export async function runProjectAutoDream(options: {
 
     const collect = async () => collectDreamBatch({
       sessionsDir, target: { scope: "project", cwd, project, dir: projectDir }, currentSessionId,
-      instructions: USER_HEADER, now, includeStanding: false, asyncGit: true, signal,
+      instructions: USER_HEADER, now, includeStanding: false, signal,
       maxChars: Math.min(DREAM_LIMIT, Math.max(8_000, Math.floor((model.contextWindow ?? 32_000) * 1.5))),
       countTarget: config.minSessions,
       extraSections: await buildExtraSections(),
@@ -408,7 +407,7 @@ export async function runProjectAutoDream(options: {
         expectedHead, journalFile,
         subject: `memory: auto-dream projects/${project} [${randomBytes(4).toString("hex")}]`,
         files,
-        verify: async () => { if (signal?.aborted) throw new Error("Auto-Dream aborted before commit."); },
+        signal,
       });
     } catch (err) {
       if (signal?.aborted) return { status: "skipped", reason: "aborted" };
@@ -470,7 +469,7 @@ export function registerAutoDream(
           const probe = await collectDreamBatch({
             sessionsDir, target: { scope: "project", cwd, project, dir: path.join(dataRoot, "projects", project) },
             currentSessionId: sessionId, instructions: USER_HEADER, now: options?.now,
-            includeStanding: false, asyncGit: true, signal: runController.signal, countTarget: minSessions,
+            includeStanding: false, signal: runController.signal, countTarget: minSessions,
           });
           if (runController.signal.aborted || !ctx.isIdle() || probe.eligibleSessions < minSessions) return;
           const choice = await ctx.ui.select(

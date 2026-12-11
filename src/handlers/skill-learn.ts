@@ -13,7 +13,7 @@ import { reloadAndNotify } from "./memory-history.js";
 const SKILL_SAVE = "skill_save";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "memory_read", "memory_search", "session_search", SKILL_SAVE]);
 const INACTIVE = "skill_save is only available during an active /memory-learn turn.";
-const FLAGS = new Set(["--list", "--delete", "--project", "--global", "--manual", "--auto", "--progressive", "--confirm"]);
+const FLAGS = new Set(["--list", "--delete", "--project", "--global", "--manual", "--auto", "--confirm"]);
 
 type Scope = "project" | "global";
 type Trigger = "progressive" | "manual";
@@ -44,7 +44,7 @@ export function parseLearnArgs(raw: string): ParsedArgs | { error: string } {
   let scope: Scope | undefined;
   if (flags.has("--project")) scope = "project";
   if (flags.has("--global")) scope = "global";
-  const manual = flags.has("--manual"), auto = flags.has("--auto") || flags.has("--progressive");
+  const manual = flags.has("--manual"), auto = flags.has("--auto");
   if (manual && auto) return { error: "Cannot specify both --manual and --auto." };
   const confirm = flags.has("--confirm");
   if (tokens.filter((t) => t === "--list" || t === "--delete").length > 1) return { error: "Use --list or --delete only once." };

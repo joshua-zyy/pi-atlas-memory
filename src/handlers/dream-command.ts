@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { projectId } from "../project.js";
 import { scanSecrets } from "../store/content-scanner.js";
 import { collectDreamBatch, DREAM_LIMIT, dreamDirectoryKey, type DreamBatch, type DreamTarget } from "../store/dream-collector.js";
-import { DREAM_PENDING_ENTRY, DREAM_REVIEW_ENTRY, markDreamCheckpoint, type DreamCheckpoint } from "../store/dream-cursor.js";
+import { DREAM_PENDING_ENTRY, DREAM_REVIEW_ENTRY, isDreamReviewEntry, markDreamCheckpoint, type DreamCheckpoint } from "../store/dream-cursor.js";
 import { extractTextContent } from "../store/session-parser.js";
 import type { MemoryHistory } from "../store/memory-history.js";
 
@@ -84,7 +84,7 @@ export function registerDreamCommand(pi: ExtensionAPI, dataRoot: string, session
   const reviewing = (ctx: ExtensionContext) => reviewSession === ctx.sessionManager.getSessionId();
 
   pi.on("session_start", (_ev, ctx) => {
-    reviewSession = ctx.sessionManager.getEntries().some((e) => e.type === "custom" && e.customType === DREAM_REVIEW_ENTRY) ? ctx.sessionManager.getSessionId() : undefined;
+    reviewSession = ctx.sessionManager.getEntries().some((e) => e.type === "custom" && isDreamReviewEntry(e.customType)) ? ctx.sessionManager.getSessionId() : undefined;
     draft = intended = approved = undefined;
   });
   pi.on("input", (ev, ctx) => {
@@ -158,7 +158,7 @@ export function registerDreamCommand(pi: ExtensionAPI, dataRoot: string, session
         ctx.ui.notify("Marked the frozen Dream batch as reviewed.", "info");
         return;
       }
-      const empty = () => !ctx.sessionManager.getEntries().some((e) => (e.type === "message" && e.message.role !== "system") || e.type === "custom_message" || e.type === "compaction" || e.type === "branch_summary" || (e.type === "custom" && e.customType === DREAM_REVIEW_ENTRY));
+      const empty = () => !ctx.sessionManager.getEntries().some((e) => (e.type === "message" && e.message.role !== "system") || e.type === "custom_message" || e.type === "compaction" || e.type === "branch_summary" || (e.type === "custom" && isDreamReviewEntry(e.customType)));
       if (!dry && (!ctx.isIdle() || !empty())) { ctx.ui.notify("Use /new to open an empty, idle session for Dream proposals. --dry-run can run here.", "warning"); return; }
       if (!dry && global && !ctx.hasUI) { ctx.ui.notify("Global Dream needs an interactive local preview. Use --dry-run for local statistics.", "warning"); return; }
 

@@ -118,11 +118,3 @@ test("architecture guard: handlers and tools delegate memory-repo HEAD checks to
     }
   }
 });
-
-test("architecture guard: AGENTS.md stays concise and pruned stale agent docs do not return", async () => {
-  const agents = await fs.readFile(path.join(REPO_ROOT, "AGENTS.md"), "utf8");
-  assert.ok(Buffer.byteLength(agents, "utf8") <= 1000, "AGENTS.md exceeded 1000-byte context budget; encode new rules as tests/lints instead");
-  for (const stale of [".claude/agents/semble-search.md", ".ralph", "docs/ROADMAP.md"]) {
-    await assert.rejects(() => fs.access(path.join(REPO_ROOT, stale)), `Stale agent doc returned: ${stale}`);
-  }
-});

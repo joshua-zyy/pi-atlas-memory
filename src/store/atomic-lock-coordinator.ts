@@ -10,9 +10,9 @@ type DatabaseLike = {
   close: () => void;
 };
 
-export interface AtomicLockOptions { staleMs: number; }
+interface AtomicLockOptions { staleMs: number; }
 export interface AtomicLockLease { token: string; release: () => void; renew: () => boolean; }
-export interface AtomicLockCoordinatorOptions { pid?: number; incarnation?: string; probeIncarnation?: (pid: number) => string | null; }
+interface AtomicLockCoordinatorOptions { pid?: number; incarnation?: string; probeIncarnation?: (pid: number) => string | null; }
 
 type LockOwner = { token: string; pid: number; incarnation: string | null; acquired_at: number };
 

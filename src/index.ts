@@ -23,12 +23,19 @@ import { registerSessionSearchTool } from "./tools/session-search-tool.js";
 import { registerIndexSessionsCommand } from "./handlers/index-sessions.js";
 
 export default function memory(pi: ExtensionAPI): void {
-  const { autoDream } = loadMemoryConfig(DATA_ROOT);
+  let autoDream: ReturnType<typeof loadMemoryConfig>["autoDream"];
+  let autoDreamConfigValid = true;
+  try {
+    autoDream = loadMemoryConfig(DATA_ROOT).autoDream;
+  } catch (err) {
+    autoDreamConfigValid = false;
+    console.warn(`[pi-atlas-memory] Ignoring invalid config.json for Auto-Dream: ${err instanceof Error ? err.message : String(err)}`);
+  }
   const history = new MemoryHistory(DATA_ROOT);
   const globalDir = path.join(DATA_ROOT, "global");
   const global = new TopicStore(globalDir, history);
   const globalSkills = new SkillStore(globalDir, history, "global");
-  const pins = (store: TopicStore) => new StandingInstructions(store.standingFile, undefined, undefined, undefined, history);
+  const pins = (store: TopicStore) => new StandingInstructions(store.standingFile, undefined, undefined, history);
   const standing = pins(global);
   const projectFor = (cwd: string) => {
     const id = projectId(cwd);
@@ -37,8 +44,8 @@ export default function memory(pi: ExtensionAPI): void {
     return { id, store: new TopicStore(dir, history), skills: new SkillStore(dir, history, `projects/${id}`) };
   };
   const db = new DatabaseManager(DATA_ROOT);
-  const backfill: SessionBackfillState = { inProgress: false, promise: null };
-  const live: SessionLiveIndexState = { inProgress: false, promise: null };
+  const backfill: SessionBackfillState = { promise: null };
+  const live: SessionLiveIndexState = { promise: null };
   let closed = false, snapshot: Record<string, string> = {};
   db.setOpenGuard(() => { if (closed) throw new Error(DATABASE_CLOSED_MESSAGE); });
 
@@ -66,7 +73,7 @@ export default function memory(pi: ExtensionAPI): void {
     db,
   });
   registerDreamCommand(pi, DATA_ROOT, SESSIONS_DIR, history);
-  registerAutoDream(pi, DATA_ROOT, SESSIONS_DIR, history, autoDream);
+  if (autoDreamConfigValid) registerAutoDream(pi, DATA_ROOT, SESSIONS_DIR, history, autoDream);
   registerStandingPinCommand(pi, standing, (cwd) => { const p = projectFor(cwd)?.store; return p && pins(p); });
   registerSessionSearchTool(pi, db, { beforeSearch: () => joinSessionBackfill(backfill) });
   registerIndexSessionsCommand(pi, db, SESSIONS_DIR);
@@ -82,7 +89,7 @@ export default function memory(pi: ExtensionAPI): void {
   pi.on("session_shutdown", async (_ev, ctx) => {
     closeLiveSessionIndex(live);
     try {
-      await Promise.all([joinSessionBackfill(backfill), waitForLiveSessionIndex(undefined, live)]);
+      await Promise.all([joinSessionBackfill(backfill), waitForLiveSessionIndex(live)]);
       indexLiveSession(db, ctx.sessionManager);
     } finally { closed = true; db.close(); }
   });

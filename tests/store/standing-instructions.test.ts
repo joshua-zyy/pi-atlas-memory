@@ -19,37 +19,24 @@ async function loadedStore(contents?: string) {
 }
 
 describe("StandingInstructions", () => {
-  it("parses bullets/comments, handles missing files, and loads legacy pins without reviving over empty primary", async () => {
+  it("parses bullets/comments, handles missing files, and propagates non-ENOENT errors", async () => {
     const empty = await loadedStore();
     assert.deepStrictEqual(empty.list(), []);
-    assert.strictEqual(empty.formatForSystemPrompt(), "");
+    assert.deepStrictEqual(empty.render(), { injectedCount: 0, omittedCount: 0 });
 
     const parsed = await loadedStore("# my rules\n\n- never run find /\n* always use pnpm\n   scope   searches   \n");
     assert.deepStrictEqual(parsed.list(), ["never run find /", "always use pnpm", "scope searches"]);
 
-    const legacy = path.join(root, "legacy.md");
-    await fs.writeFile(legacy, "always ask before deploy\n");
-    await fs.rm(filePath);
-    const withLegacy = new StandingInstructions(filePath, undefined, undefined, legacy);
-    await withLegacy.load();
-    assert.deepEqual(withLegacy.list(), ["always ask before deploy"]);
-    assert.equal((await withLegacy.add("run tests")).success, true);
-    assert.match(await fs.readFile(filePath, "utf8"), /always ask before deploy\nrun tests/);
-
-    await fs.writeFile(filePath, "");
-    const emptyPrimary = new StandingInstructions(filePath, undefined, undefined, legacy);
-    await emptyPrimary.load();
-    assert.deepEqual(emptyPrimary.list(), []);
-
     await fs.rm(filePath);
     await fs.mkdir(filePath);
-    await assert.rejects(new StandingInstructions(filePath, undefined, undefined, legacy).load(), { code: "EISDIR" });
+    await assert.rejects(new StandingInstructions(filePath).load(), { code: "EISDIR" });
   });
 
-  it("enforces dedupe, scanner blocks, entry/char caps, remove, and clear", async () => {
+  it("enforces dedupe, scanner blocks, comment rejection, entry/char caps, remove, and clear", async () => {
     const store = await loadedStore();
     assert.strictEqual((await store.add("  never run find / ")).success, true);
     assert.match((await store.add("Never Run Find /")).error!, /already pinned/i);
+    assert.match((await store.add("# heading looks like comment")).error!, /cannot start with '#'/i);
     assert.match((await store.add("export ANTHROPIC_API_KEY=1")).error!, /Blocked:/);
     assert.match((await store.add("x".repeat(STANDING_MAX_CHARS + 1))).error!, new RegExp(`capped at ${STANDING_MAX_CHARS} characters`));
 
@@ -62,15 +49,17 @@ describe("StandingInstructions", () => {
     assert.strictEqual(await fs.readFile(filePath, "utf-8"), "");
   });
 
-  it("renders fenced directives and reports over-budget hand edits loudly", async () => {
-    assert.deepStrictEqual((await loadedStore("# comment\n")).render(), { block: "", injectedCount: 0, omittedCount: 0 });
-    const normal = (await loadedStore("never run find /\nalways use pnpm\n")).render();
-    assert.match(normal.block, /^<standing-instructions>[\s\S]*1\. never run find \/\n2\. always use pnpm[\s\S]*<\/standing-instructions>$/);
-    assert.strictEqual(normal.injectedCount, 2);
+  it("injects an exact-budget store completely and reports over-budget hand edits", async () => {
+    assert.deepStrictEqual((await loadedStore("# comment\n")).render(), { injectedCount: 0, omittedCount: 0 });
+
+    const exact = await loadedStore();
+    const first = "a".repeat(1000);
+    const second = "b".repeat(STANDING_MAX_CHARS - 1001);
+    assert.strictEqual((await exact.add(first)).success, true);
+    assert.strictEqual((await exact.add(second)).success, true);
+    assert.deepStrictEqual(exact.render(), { injectedCount: 2, omittedCount: 0 });
 
     const over = (await loadedStore(Array.from({ length: 6 }, (_, i) => `${i} ${"y".repeat(450)}`).join("\n") + "\n")).render();
     assert.ok(over.injectedCount > 0 && over.omittedCount > 0 && over.injectedCount + over.omittedCount === 6);
-    assert.match(over.block, new RegExp(`could not be shown.*${STANDING_MAX_CHARS}-character injection budget`));
-    assert.ok(over.block.length < STANDING_MAX_CHARS + 1000);
   });
 });

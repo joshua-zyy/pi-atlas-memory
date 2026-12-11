@@ -20,27 +20,18 @@ describe("sqlite-native loader", () => {
     const root = resolveBetterSqlite3PackageRoot(require);
     assert.equal(path.basename(root!), "better-sqlite3");
 
-    const Database = loadBetterSqlite3({ requireImpl: require, allowRebuild: false }) as new (p: string) => { exec(s: string): void; close(): void };
+    const Database = loadBetterSqlite3({ requireImpl: require });
     const db = new Database(":memory:");
     db.exec("SELECT 1");
     db.close();
   });
 
-  it("rebuilds once on ABI mismatch, surfaces BetterSqlite3LoadError on failure, and skips rebuild for non-ABI errors", () => {
-    let calls = 0, rebuilt = false;
-    class FakeDb { constructor(_p: string) {} }
+  it("surfaces BetterSqlite3LoadError on ABI mismatch during both require() and new Database(), and passes through non-ABI errors", () => {
     const pkgEntry = path.join("/tmp/fake-npm/node_modules/better-sqlite3/lib/index.js");
-    const expectedRoot = path.normalize("/tmp/fake-npm/node_modules/better-sqlite3");
-
-    const loaded = loadBetterSqlite3({
-      requireImpl: fakeReq(() => { if (++calls === 1) throw new Error("NODE_MODULE_VERSION 115"); return FakeDb; }, () => pkgEntry),
-      rebuild: (root) => { rebuilt = true; assert.equal(root, expectedRoot); return { ok: true, detail: "ok" }; },
-    });
-    assert.equal(loaded, FakeDb);
-    assert.equal(rebuilt && calls === 2, true);
+    const expectedRoot = path.normalize("/tmp/fake-npm/node_modules/better-sqlite3/lib");
 
     assert.throws(
-      () => loadBetterSqlite3({ requireImpl: fakeReq(() => { throw new Error("NODE_MODULE_VERSION 108"); }, () => pkgEntry), rebuild: () => ({ ok: false, detail: "npm missing" }) }),
+      () => loadBetterSqlite3({ requireImpl: fakeReq(() => { throw new Error("NODE_MODULE_VERSION 108"); }, () => pkgEntry) }),
       (err: unknown) => {
         assert.ok(err instanceof BetterSqlite3LoadError);
         assert.match(err.message, /pi-atlas-memory could not load.*npm rebuild better-sqlite3.*Homebrew/s);
@@ -49,14 +40,25 @@ describe("sqlite-native loader", () => {
       },
     );
 
-    const formatted = formatBetterSqlite3AbiError({ originalError: new Error("NODE_MODULE_VERSION 115"), packageRoot: "/p/better-sqlite3", rebuildAttempted: true, rebuildDetail: "exit 1" });
+    class AbiMismatchOnOpen {
+      constructor(_p: string) { throw Object.assign(new Error("was compiled against a different Node.js version using NODE_MODULE_VERSION 115"), { code: "ERR_DLOPEN_FAILED" }); }
+    }
+    const Guarded = loadBetterSqlite3({ requireImpl: fakeReq(() => AbiMismatchOnOpen, () => pkgEntry) });
+    assert.throws(
+      () => new Guarded(":memory:"),
+      (err: unknown) => {
+        assert.ok(err instanceof BetterSqlite3LoadError);
+        assert.match(err.message, /npm rebuild better-sqlite3/);
+        return true;
+      },
+    );
+
+    const formatted = formatBetterSqlite3AbiError({ originalError: new Error("NODE_MODULE_VERSION 115"), packageRoot: "/p/better-sqlite3" });
     assert.match(formatted, /NODE_MODULE_VERSION.*\/p\/better-sqlite3.*npm rebuild better-sqlite3.*Homebrew/s);
 
-    let nonAbiRebuilt = false;
     assert.throws(
-      () => loadBetterSqlite3({ requireImpl: fakeReq(() => { throw new Error("Cannot find module 'better-sqlite3'"); }, () => { throw new Error("not found"); }), rebuild: () => ((nonAbiRebuilt = true), { ok: true, detail: "" }) }),
+      () => loadBetterSqlite3({ requireImpl: fakeReq(() => { throw new Error("Cannot find module 'better-sqlite3'"); }, () => { throw new Error("not found"); }) }),
       /Cannot find module 'better-sqlite3'/,
     );
-    assert.equal(nonAbiRebuilt, false);
   });
 });

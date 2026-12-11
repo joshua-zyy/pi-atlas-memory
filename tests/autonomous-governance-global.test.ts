@@ -174,7 +174,7 @@ test("Auto-Dream promotes repo-agnostic global tips, skips private global candid
   indexWrites.mock.restore();
 
   // Single undo reverts both project and global changes together
-  await h.undo(outcome.sha);
+  await h.undoWithDetails(outcome.sha);
   await assert.rejects(() => projectStore.read("test-runner"), /not found/);
   await assert.rejects(() => globalStore.read("npm-ignore-scripts"), /not found/);
 });
