@@ -124,7 +124,7 @@ test("/memory-status reports counts, Auto-Dream state, history HEAD, session ind
     assert.deepEqual(notifications[0], ["Usage: /memory-status", "warning"]);
     await registered!.handler("", ctx);
     assert.equal(notifications[1][1], "info");
-    assert.match(notifications[1][0], /Pi Claude Memory status/);
+    assert.match(notifications[1][0], /Pi Atlas Memory status/);
   } finally {
     db.close();
   }

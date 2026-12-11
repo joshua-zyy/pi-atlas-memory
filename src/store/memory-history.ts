@@ -156,7 +156,7 @@ export class MemoryHistory {
       await fs.mkdir(this.gitDir);
       try {
         await git(["init", "--quiet", "--template=", "--object-format=sha1", this.root], { isolated: true });
-        await this.run(["config", "--local", "user.name", "Pi Claude Memory"]);
+        await this.run(["config", "--local", "user.name", "Pi Atlas Memory"]);
         await this.run(["config", "--local", "user.email", "memory@localhost"]);
         await fs.mkdir(this.abs(".git/info"), { recursive: true });
         await fs.writeFile(this.abs(".git/info/exclude"), EXCLUDE);

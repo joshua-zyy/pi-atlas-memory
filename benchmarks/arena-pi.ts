@@ -55,7 +55,7 @@ async function localPackageRoot(entry: string): Promise<string> {
 export async function resolvePlugin(label: string): Promise<Plugin> {
   if (label === "none") return { label, source: "none", entry: null };
   if (!label.startsWith("npm:")) {
-    const candidate = label === "pi-claude-memory" ? path.join(REPO_ROOT, "src", "index.ts") : resolveLocal(label);
+    const candidate = label === "pi-atlas-memory" ? path.join(REPO_ROOT, "src", "index.ts") : resolveLocal(label);
     refuseAgentPlugin(candidate);
     const entry = await fs.realpath(candidate).catch(notFound);
     if (entry) {
@@ -64,7 +64,7 @@ export async function resolvePlugin(label: string): Promise<Plugin> {
       if (!stat.isDirectory() && !(stat.isFile() && EXTENSION.test(entry))) throw new Error(`Not a Pi extension file or package directory: ${candidate}`);
       return { label, source: "path", entry, packageRoot: stat.isDirectory() ? entry : await localPackageRoot(entry) };
     }
-    if (label === "pi-claude-memory" || label.startsWith(".") || label.startsWith("~") || path.isAbsolute(label) || EXTENSION.test(label)) {
+    if (label === "pi-atlas-memory" || label.startsWith(".") || label.startsWith("~") || path.isAbsolute(label) || EXTENSION.test(label)) {
       throw new Error(`Pi extension not found: ${candidate}`);
     }
   }

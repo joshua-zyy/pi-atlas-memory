@@ -273,7 +273,7 @@ export async function loadResumeTraces(
 
 async function main() {
   const { values } = parseArgs({ options: {
-    plugins: { type: "string", default: "none,pi-claude-memory" },
+    plugins: { type: "string", default: "none,pi-atlas-memory" },
     suite: { type: "string", default: "all" },
     longmemeval: { type: "string" },
     limit: { type: "string", default: "5" },
@@ -288,7 +288,7 @@ async function main() {
     help: { type: "boolean" },
   } });
   if (values.help) {
-    console.log("npm run bench:arena -- [--plugins none,pi-claude-memory,./ext.ts,npm:pkg@ver] [--suite all|v2|coding|longmemeval|lifecycle|haystack|v2-lifecycle|idle-tax] [--longmemeval file.json] [--limit n|all] [--runs n] [--concurrency n] [--timeout-ms n] [--judge] [--resume report.json] [--out dir] [--markdown file.md] [--dry-run]");
+    console.log("npm run bench:arena -- [--plugins none,pi-atlas-memory,./ext.ts,npm:pkg@ver] [--suite all|v2|coding|longmemeval|lifecycle|haystack|v2-lifecycle|idle-tax] [--longmemeval file.json] [--limit n|all] [--runs n] [--concurrency n] [--timeout-ms n] [--judge] [--resume report.json] [--out dir] [--markdown file.md] [--dry-run]");
     return;
   }
 

@@ -159,7 +159,7 @@ async function main() {
   const redact = llmRedactor(model.apiKey);
   const runs = positiveInteger(process.env.BENCH_RUNS ?? "1", "BENCH_RUNS");
   const header = reportHeader("llm");
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-claude-memory-llm-bench-"));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-atlas-memory-llm-bench-"));
   const traces: RunTrace[] = [];
   let error: string | null = null;
   try {

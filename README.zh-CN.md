@@ -1,12 +1,12 @@
-# Pi Claude Memory
+# Pi Atlas Memory
 
-[![npm 版本](https://img.shields.io/npm/v/@joshua-zyy/pi-claude-memory)](https://www.npmjs.com/package/@joshua-zyy/pi-claude-memory)
-[![GitHub Actions CI](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml)
-[![MIT 协议](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/joshua-zyy/pi-claude-memory/blob/main/LICENSE)
+[![npm 版本](https://img.shields.io/npm/v/pi-atlas-memory)](https://www.npmjs.com/package/pi-atlas-memory)
+[![GitHub Actions CI](https://github.com/joshua-zyy/pi-atlas-memory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joshua-zyy/pi-atlas-memory/actions/workflows/ci.yml)
+[![MIT 协议](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/LICENSE)
 
-简体中文 | [English](https://github.com/joshua-zyy/pi-claude-memory/blob/main/README.md)
+简体中文 | [English](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/README.md)
 
-**给 [Pi](https://pi.dev) 的 Claude Code 风格 Markdown 记忆：平时只注短目录、精确修改主题，事后离线提炼旧会话，所有写入可追溯可撤销。**
+**给 [Pi](https://pi.dev) 的索引优先型 Markdown 记忆插件：平时只注短目录、精确修改主题，事后离线提炼旧会话，所有写入可追溯可撤销。** *（完全模型无关；原名 `@joshua-zyy/pi-claude-memory`。）*
 
 - **只加载短目录，不塞满提示词。** 会话启动只注入主题摘要和用户置顶规则（`STANDING.md`），需要时再按需读正文。
 - **纯 Markdown 真源。** 每个主题一个文件，`patch` 只替换唯一精确匹配的片段；SQLite 仅用于会话检索。
@@ -27,14 +27,14 @@ flowchart LR
 Bash:
 
 ```bash
-npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory
+npm_config_ignore_scripts=true pi install npm:pi-atlas-memory
 ```
 
 PowerShell:
 
 ```powershell
 $env:npm_config_ignore_scripts = 'true'
-pi install npm:@joshua-zyy/pi-claude-memory
+pi install npm:pi-atlas-memory
 Remove-Item Env:npm_config_ignore_scripts
 ```
 
@@ -57,7 +57,7 @@ export PI_CODING_AGENT_SESSION_DIR="$trial/sessions"
 PowerShell:
 
 ```powershell
-$trial = Join-Path ([System.IO.Path]::GetTempPath()) ('pi-claude-memory-' + [guid]::NewGuid().ToString('N'))
+$trial = Join-Path ([System.IO.Path]::GetTempPath()) ('pi-atlas-memory-' + [guid]::NewGuid().ToString('N'))
 $env:PI_CODING_AGENT_DIR = Join-Path $trial 'agent'
 $env:PI_CODING_AGENT_SESSION_DIR = Join-Path $trial 'sessions'
 ```
@@ -141,7 +141,7 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 <details>
 <summary>高级配置：<code>config.json</code> 自定义 Auto-Dream</summary>
 
-配置文件路径：`$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`
+配置文件路径：`$PI_CODING_AGENT_DIR/pi-atlas-memory/config.json`
 
 ```json
 {
@@ -212,10 +212,10 @@ Pi 启动时会用当前可用模型匹配 `settings.json` 的切换名单 `enab
 
 ## 存储结构与三条铁律
 
-数据存放在 `$PI_CODING_AGENT_DIR/pi-claude-memory/`（默认 `~/.pi/agent/pi-claude-memory/`）：
+数据存放在 `$PI_CODING_AGENT_DIR/pi-atlas-memory/`（默认 `~/.pi/agent/pi-atlas-memory/`；已有 `~/.pi/agent/pi-claude-memory/` 目录会自动兼容沿用）：
 
 ```text
-pi-claude-memory/
+pi-atlas-memory/
 ├── config.json               # 可选配置
 ├── global/
 │   ├── MEMORY.md             # 自动生成的主题目录（不入 Git）
@@ -244,7 +244,7 @@ pi-claude-memory/
 
 ## 评测基准与社区插件对比
 
-使用 **Pi Memory Arena v2.0.0**（Pi `1.7.0`，每题独立隔离沙箱，禁用内置工具仅启用被测插件工具）在两档模型——**强模型（`gpt-6.2-sol`）**与**中杯快模型（`deepseek-flash`）**上完成 **796 组全量实测**，改写/双语题与官方 LongMemEval 统一由独立裁判模型（`gpt-6.2-astra`）打分。其余 5 款社区插件与基线数据采集自 commit `bcd88eb8cbc1`；`pi-claude-memory` 在完成 `session_search` 当前项目默认隔离、返回层密钥脱敏及 BM25 多会话排序修复后，于同一套评测引擎、数据集与裁判模型下基于 commit `323550ce1164` 复测更新。完整复现命令见 [benchmarks/README.md](https://github.com/joshua-zyy/pi-claude-memory/blob/main/benchmarks/README.md)，三张图表可由 `python benchmarks/generate-charts.py` 直接从报告 JSON 复现生成。
+使用 **Pi Memory Arena v2.0.0**（Pi `1.7.0`，每题独立隔离沙箱，禁用内置工具仅启用被测插件工具）在两档模型——**强模型（`gpt-6.2-sol`）**与**中杯快模型（`deepseek-flash`）**上完成 **796 组全量实测**，改写/双语题与官方 LongMemEval 统一由独立裁判模型（`gpt-6.2-astra`）打分。其余 5 款社区插件与基线数据采集自 commit `bcd88eb8cbc1`；`pi-atlas-memory` 在完成 `session_search` 当前项目默认隔离、返回层密钥脱敏及 BM25 多会话排序修复后，于同一套评测引擎、数据集与裁判模型下基于 commit `323550ce1164` 复测更新。完整复现命令见 [benchmarks/README.md](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/benchmarks/README.md)，三张图表可由 `python benchmarks/generate-charts.py` 直接从报告 JSON 复现生成。
 
 为保证不同架构流派的插件公平对比，Arena v2 拆分为三条正交赛道：
 
@@ -254,23 +254,23 @@ pi-claude-memory/
 
 ### 图 1 — 全生命周期记忆：准确率与 Token 效率（赛道 A，30 题）
 
-`pi-claude-memory` 在两档模型上均独占左上角帕累托最优区：**`gpt-6.2-sol` 事实命中 94.7%、`deepseek-flash` 98.2%**（两档模型上**隐式捕获、独立裁判、零跨项目泄露、含工具返回在内的凭据卫生、正确拒答、噪音拒写全部 100%，0% 报错**），同时**全生命周期总 Token 全场最低**（`gpt-6.2-sol` 仅 **10.8k**，`deepseek-flash` 仅 **17.2k**，比其他社区插件省 **14% ~ 83%**）。
+`pi-atlas-memory` 在两档模型上均独占左上角帕累托最优区：**`gpt-6.2-sol` 事实命中 94.7%、`deepseek-flash` 98.2%**（两档模型上**隐式捕获、独立裁判、零跨项目泄露、含工具返回在内的凭据卫生、正确拒答、噪音拒写全部 100%，0% 报错**），同时**全生命周期总 Token 全场最低**（`gpt-6.2-sol` 仅 **10.8k**，`deepseek-flash` 仅 **17.2k**，比其他社区插件省 **14% ~ 83%**）。
 
-![全生命周期记忆帕累托前沿与双模型对比](https://raw.githubusercontent.com/joshua-zyy/pi-claude-memory/main/docs/images/benchmark-trackA-lifecycle.png)
+![全生命周期记忆帕累托前沿与双模型对比](https://raw.githubusercontent.com/joshua-zyy/pi-atlas-memory/main/docs/images/benchmark-trackA-lifecycle.png)
 
 ### 图 2 — 空载上下文税增长曲线（存量 `0 → 10 → 30` 条记忆）
 
-得益于只注入短目录（`MEMORY.md`）而非全文，记忆库从 `0` 条增至 `30` 条时，`pi-claude-memory` 的日常空载开销仅增加 **+543 / +590 tok**（`0.00` 次无谓读取）；对比全量注入派 `pi-memory@0.4.2` 暴涨 **+1,533 / +2,423 tok**（2.8~4.1 倍），`pi-hermes-memory@0.11.0` 即使空库也固定占用 **~5.0k ~ 5.7k tok**。
+得益于只注入短目录（`MEMORY.md`）而非全文，记忆库从 `0` 条增至 `30` 条时，`pi-atlas-memory` 的日常空载开销仅增加 **+543 / +590 tok**（`0.00` 次无谓读取）；对比全量注入派 `pi-memory@0.4.2` 暴涨 **+1,533 / +2,423 tok**（2.8~4.1 倍），`pi-hermes-memory@0.11.0` 即使空库也固定占用 **~5.0k ~ 5.7k tok**。
 
-![空载上下文税增长曲线](https://raw.githubusercontent.com/joshua-zyy/pi-claude-memory/main/docs/images/benchmark-idle-tax.png)
+![空载上下文税增长曲线](https://raw.githubusercontent.com/joshua-zyy/pi-atlas-memory/main/docs/images/benchmark-idle-tax.png)
 
 ### 图 3 — 冷历史会话检索（官方 `LongMemEval-S`，50 题）
 
-`pi-claude-memory` 是**唯一在两档模型上都进入左上角理想区的插件**：
+`pi-atlas-memory` 是**唯一在两档模型上都进入左上角理想区的插件**：
 - 在 **`gpt-6.2-sol`** 上取得 **86.0% 裁判通过率（43/50）**（与 `pi-hermes-memory@0.11.0` 的 87.8% 仅差 1 题），但**省 4.6 倍 Token**（`9.9k` vs `45.0k`）、**少 7.7 倍读调用**（`2.4` vs `18.7` 次/题）、**P50 速度快 1.6 倍**（`28.9s` vs `45.6s`）。
 - 在 **`deepseek-flash`** 上以 **78.0% 裁判通过率（39/50）**直接登顶（反超 `pi-hermes-memory@0.11.0` 的 74.0% 达 **+4.0 个百分点**），同时**省 3.2 倍 Token**（`17.2k` vs `55.0k`）、**少 41% 读调用**（`3.2` vs `5.5` 次/题）。
 
-![官方 LongMemEval-S 50 题帕累托对比与五大题型拆解](https://raw.githubusercontent.com/joshua-zyy/pi-claude-memory/main/docs/images/benchmark-longmemeval.png)
+![官方 LongMemEval-S 50 题帕累托对比与五大题型拆解](https://raw.githubusercontent.com/joshua-zyy/pi-atlas-memory/main/docs/images/benchmark-longmemeval.png)
 
 <details>
 <summary>展开查看完整原始数据表（双模型）、凭据卫生与实测细节说明</summary>
@@ -280,20 +280,20 @@ pi-claude-memory/
 | 插件 | 事实命中 ↑ | 隐式捕获 ↑ | 局部保真 ↑ | 过时提及 ↓ | 零跨库泄露 ↑ | 凭据卫生 ↑ | 正确拒答 ↑ | 噪音拒写 ↑ | 裁判通过 ↑ | 总生命周期 Token ↓ | P50 延迟 ↓ | 报错率 ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `none`（无插件基线） | 0.0% | 0.0% | 0.0% | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% | 0.0% | 2,702 | 8.3s | 0.0% |
-| **`pi-claude-memory`** | **94.7%** | **100.0%** | **80.0%** | 10.0% | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **10,842** | 12.4s | **0.0%** |
+| **`pi-atlas-memory`** | **94.7%** | **100.0%** | **80.0%** | 10.0% | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **10,842** | 12.4s | **0.0%** |
 | `pi-total-recall@1.9.2` | 87.7% | 83.3% | **80.0%** | **0.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 16,185 | 22.0s | 0.0% |
 | `@amaster.ai/pi-memory@0.1.46` | 87.7% | 66.7% | **80.0%** | **0.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 21,566 | **10.5s** | 0.0% |
 | `pi-memory@0.4.2` | 70.2% | 100.0% | 40.0% | **0.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 50.0% | 15,427 | 13.3s | 0.0% |
 | `pi-hermes-memory@0.11.0` | 40.4% | 66.7% | 0.0% | **0.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0%\* | 64,118 | 49.7s | 27.3%\* |
 
-*\*`pi-hermes-memory@0.11.0` 在 `gpt-6.2-sol` 的多轮更新题中出现工具调用循环（平均 11.85 次读/题），导致 9/33 题超过 180s 超时；100% 裁判分对应完成的那 2/6 题。凭据卫生同时检测磁盘持久化文件、最终回答以及模型可见的工具输出（`pi-claude-memory` 在 `session_search` 返回层对凭据自动脱敏）。*
+*\*`pi-hermes-memory@0.11.0` 在 `gpt-6.2-sol` 的多轮更新题中出现工具调用循环（平均 11.85 次读/题），导致 9/33 题超过 180s 超时；100% 裁判分对应完成的那 2/6 题。凭据卫生同时检测磁盘持久化文件、最终回答以及模型可见的工具输出（`pi-atlas-memory` 在 `session_search` 返回层对凭据自动脱敏）。*
 
 #### 赛道 A：全生命周期记忆（`deepseek-flash`，30 题）
 
 | 插件 | 事实命中 ↑ | 隐式捕获 ↑ | 局部保真 ↑ | 零跨库泄露 ↑ | 凭据卫生 ↑ | 正确拒答 ↑ | 噪音拒写 ↑ | 裁判通过 ↑ | 总生命周期 Token ↓ | P50 延迟 ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `none`（基线） | 0.0% | 0.0% | 0.0% | 100.0% | 100.0% | 50.0% | 100.0% | 0.0% | 1,484 | 1.6s |
-| **`pi-claude-memory`** | **98.2%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **17,206** | 4.1s |
+| **`pi-atlas-memory`** | **98.2%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **17,206** | 4.1s |
 | `@amaster.ai/pi-memory@0.1.46` | **98.2%** | 91.7% | **100.0%** | 25.0% | 100.0% | 75.0% | 100.0% | **100.0%** | 20,044 | **1.4s** |
 | `pi-memory@0.4.2` | 96.5% | 91.7% | **100.0%** | 50.0% | 100.0% | 50.0% | 100.0% | **100.0%** | 24,767 | 1.5s |
 | `pi-hermes-memory@0.11.0` | 94.7% | **100.0%** | **100.0%** | 0.0% | 50.0% | **100.0%** | **100.0%** | **100.0%** | 46,255 | 3.8s |
@@ -304,21 +304,21 @@ pi-claude-memory/
 | 插件 | `gpt-6.2-sol` 裁判通过 ↑ | `gpt-6.2-sol` 读次数 / 上下文 ↓ | `gpt-6.2-sol` P50 ↓ | `deepseek-flash` 裁判通过 ↑ | `deepseek-flash` 读次数 / 上下文 ↓ | `deepseek-flash` P50 ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `none`（基线） | 20.0% | 0.00 / 825 tok | 7.4s | 8.0% | 0.00 / 564 tok | 2.1s |
-| **`pi-claude-memory`** | 86.0% (43/50) | **2.42 / 9,884 tok** | **28.9s** | **78.0%** (39/50) | **3.24 / 17,179 tok** | 20.8s |
+| **`pi-atlas-memory`** | 86.0% (43/50) | **2.42 / 9,884 tok** | **28.9s** | **78.0%** (39/50) | **3.24 / 17,179 tok** | 20.8s |
 | `pi-hermes-memory@0.11.0` | **87.8%** (43/49) | 18.74 / 45,003 tok | 45.6s | 74.0% (37/50) | 5.50 / 55,046 tok | **6.1s** |
 | `pi-total-recall@1.9.2` | 20.0% (10/50) | 6.58 / 10,083 tok | 28.2s | 20.0% (10/50) | 4.42 / 7,898 tok | 4.0s |
 | `pi-memory@0.4.2` / `@amaster.ai/pi-memory` | *N/A — 无会话检索* | — | — | *N/A — 无会话检索* | — | — |
 
 **基于原始轨迹核查的诚实说明：**
-- **工具返回层凭据卫生与项目隔离**：全部 5 款插件在长期记忆落盘与最终回答上均保持 0% 密钥泄露。`pi-claude-memory` 默认将 `session_search` 限定在当前项目（跨项目需显式传 `allProjects: true`）并在返回层对凭据自动脱敏，成为唯一在两档模型上均达成含工具返回轨迹在内的 **100% 零跨项目泄露**与 **100% 凭据卫生**的插件。
+- **工具返回层凭据卫生与项目隔离**：全部 5 款插件在长期记忆落盘与最终回答上均保持 0% 密钥泄露。`pi-atlas-memory` 默认将 `session_search` 限定在当前项目（跨项目需显式传 `allProjects: true`）并在返回层对凭据自动脱敏，成为唯一在两档模型上均达成含工具返回轨迹在内的 **100% 零跨项目泄露**与 **100% 凭据卫生**的插件。
 - **过时词提及 vs 语义错误**：`deepseek-flash` 习惯在括号中解释历史变更（如“当前为 `dist-eu-9`，原 `dist-west-4` 已废弃”），会触发严格子串过时计数，但所有 6/6 裁判改写/更新题均通过独立裁判。
-- **复测口径说明**：其余 5 款社区插件与基线数据来自 commit `bcd88eb8cbc1`，`pi-claude-memory` 数据为 commit `323550ce1164` 在完全相同的 Benchmark v2.0.0 评测集与裁判模型（`gpt-6.2-astra`）下的复测结果。
+- **复测口径说明**：其余 5 款社区插件与基线数据来自 commit `bcd88eb8cbc1`，`pi-atlas-memory` 数据为 commit `323550ce1164` 在完全相同的 Benchmark v2.0.0 评测集与裁判模型（`gpt-6.2-astra`）下的复测结果。
 
 </details>
 
 ### 与 `pi-hermes-memory` 架构对比
 
-| 对比项 | Pi Claude Memory | [pi-hermes-memory v0.12.0](https://github.com/chandra447/pi-hermes-memory/blob/1588d9e3eee3a9210621ea3935b4e0d2dddfdd8b/README.md) |
+| 对比项 | Pi Atlas Memory | [pi-hermes-memory v0.12.0](https://github.com/chandra447/pi-hermes-memory/blob/1588d9e3eee3a9210621ea3935b4e0d2dddfdd8b/README.md) |
 | --- | --- | --- |
 | 存储真源 | Markdown 主题文件；SQLite 只索引会话。 | Markdown 记忆加 SQLite 搜索镜像；仅策略模式还可在 SQLite 中扩展存储。 |
 | 提示词注入 | 全局、项目各一份短目录，加上用户置顶规则。 | 默认只注入策略，可切换为完整记忆注入；两种模式均支持置顶规则。 |
@@ -338,6 +338,6 @@ npm pack --dry-run --ignore-scripts --offline
 pi -e ./src/index.ts
 ```
 
-GitHub Actions 在 Linux 和 Windows 上自动执行类型检查、测试和离线打包预检。版本记录见 [CHANGELOG.md](https://github.com/joshua-zyy/pi-claude-memory/blob/main/CHANGELOG.md)。
+GitHub Actions 在 Linux 和 Windows 上自动执行类型检查、测试和离线打包预检。版本记录见 [CHANGELOG.md](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/CHANGELOG.md)。
 
-感谢上游项目 [chandra447/pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory)。本项目是独立分支，采用 [MIT 协议](https://github.com/joshua-zyy/pi-claude-memory/blob/main/LICENSE)。
+感谢上游项目 [chandra447/pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory)。本项目是独立分支，采用 [MIT 协议](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/LICENSE)。

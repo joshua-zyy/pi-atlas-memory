@@ -5,8 +5,10 @@ import { withMarkdownMutationLock } from "./markdown-mutation-lock.js";
 import type { BatchFileWrite, MemoryHistory } from "./memory-history.js";
 import { atomicWrite, optionalFile } from "./topic-store.js";
 
-export const DREAM_REVIEW_ENTRY = "pi-claude-memory-dream-review";
-export const DREAM_PENDING_ENTRY = "pi-claude-memory-dream-pending";
+export const DREAM_REVIEW_ENTRY = "pi-atlas-memory-dream-review";
+export const DREAM_PENDING_ENTRY = "pi-atlas-memory-dream-pending";
+export const isDreamReviewEntry = (customType?: string): boolean =>
+  customType === DREAM_REVIEW_ENTRY || customType === "pi-claude-memory-dream-review";
 
 export interface DreamPosition { id: string; lastLine: number; size: number; mtimeMs: number; complete: boolean; }
 interface DreamCursor { since: number; files: Record<string, DreamPosition>; }

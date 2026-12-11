@@ -1,12 +1,12 @@
-# Pi Claude Memory
+# Pi Atlas Memory
 
-[![npm version](https://img.shields.io/npm/v/@joshua-zyy/pi-claude-memory)](https://www.npmjs.com/package/@joshua-zyy/pi-claude-memory)
-[![GitHub Actions CI](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml)
-[![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/joshua-zyy/pi-claude-memory/blob/main/LICENSE)
+[![npm version](https://img.shields.io/npm/v/pi-atlas-memory)](https://www.npmjs.com/package/pi-atlas-memory)
+[![GitHub Actions CI](https://github.com/joshua-zyy/pi-atlas-memory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joshua-zyy/pi-atlas-memory/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/LICENSE)
 
-English | [简体中文](https://github.com/joshua-zyy/pi-claude-memory/blob/main/README.zh-CN.md)
+English | [简体中文](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/README.zh-CN.md)
 
-**Claude Code–style Markdown memory for [Pi](https://pi.dev): inject short indexes, edit topics precisely, and distill past sessions with full visibility and undo.**
+**Index-first Markdown memory for [Pi](https://pi.dev): inject short topic indexes, edit notes precisely, and distill past sessions with full visibility and undo.** *(Model-agnostic; formerly `@joshua-zyy/pi-claude-memory`.)*
 
 - **Index-first prompts.** Pi loads short topic summaries and user pins (`STANDING.md`), reading full notes only when needed.
 - **Plain Markdown truth.** One file per topic, exact-fragment `patch` edits, and SQLite used strictly for session search.
@@ -27,14 +27,14 @@ Requires **Pi 1.7+** and **Node.js 22.19+**. Install with lifecycle scripts disa
 Bash:
 
 ```bash
-npm_config_ignore_scripts=true pi install npm:@joshua-zyy/pi-claude-memory
+npm_config_ignore_scripts=true pi install npm:pi-atlas-memory
 ```
 
 PowerShell:
 
 ```powershell
 $env:npm_config_ignore_scripts = 'true'
-pi install npm:@joshua-zyy/pi-claude-memory
+pi install npm:pi-atlas-memory
 Remove-Item Env:npm_config_ignore_scripts
 ```
 
@@ -57,7 +57,7 @@ export PI_CODING_AGENT_SESSION_DIR="$trial/sessions"
 PowerShell:
 
 ```powershell
-$trial = Join-Path ([System.IO.Path]::GetTempPath()) ('pi-claude-memory-' + [guid]::NewGuid().ToString('N'))
+$trial = Join-Path ([System.IO.Path]::GetTempPath()) ('pi-atlas-memory-' + [guid]::NewGuid().ToString('N'))
 $env:PI_CODING_AGENT_DIR = Join-Path $trial 'agent'
 $env:PI_CODING_AGENT_SESSION_DIR = Join-Path $trial 'sessions'
 ```
@@ -141,7 +141,7 @@ Non-Git directories are never prompted or processed in the background (ordinary 
 <details>
 <summary>Advanced <code>config.json</code> options for Auto-Dream</summary>
 
-Path: `$PI_CODING_AGENT_DIR/pi-claude-memory/config.json`
+Path: `$PI_CODING_AGENT_DIR/pi-atlas-memory/config.json`
 
 ```json
 {
@@ -212,10 +212,10 @@ Turn a verified multi-step workflow from the current session into a native Pi Ag
 
 ## Storage Layout & Guarantees
 
-Data lives under `$PI_CODING_AGENT_DIR/pi-claude-memory/` (default `~/.pi/agent/pi-claude-memory/`):
+Data lives under `$PI_CODING_AGENT_DIR/pi-atlas-memory/` (default `~/.pi/agent/pi-atlas-memory/`; existing `~/.pi/agent/pi-claude-memory/` directories are automatically preserved):
 
 ```text
-pi-claude-memory/
+pi-atlas-memory/
 ├── config.json               # optional settings
 ├── global/
 │   ├── MEMORY.md             # generated topic index (untracked in Git)
@@ -244,7 +244,7 @@ pi-claude-memory/
 
 ## Benchmarks & Community Comparison
 
-Evaluated with **Pi Memory Arena v2.0.0** (Pi `1.7.0`, isolated sandboxes per trial, built-in tools disabled so only each plugin's tools run) across **796 trials** on two models — **strong (`gpt-6.2-sol`)** and **mid-tier (`deepseek-flash`)** — using a fixed independent LLM Judge (`gpt-6.2-astra`) for paraphrase/bilingual and LongMemEval grading. Competitor plugins and baselines were measured on commit `bcd88eb8cbc1`; `pi-claude-memory` was re-measured on commit `323550ce1164` (after `session_search` project scoping, output secret redaction, and BM25 multi-session ranking) under the identical harness, datasets, and judge. See [benchmarks/README.md](https://github.com/joshua-zyy/pi-claude-memory/blob/main/benchmarks/README.md) to reproduce every run or regenerate figures via `python benchmarks/generate-charts.py`.
+Evaluated with **Pi Memory Arena v2.0.0** (Pi `1.7.0`, isolated sandboxes per trial, built-in tools disabled so only each plugin's tools run) across **796 trials** on two models — **strong (`gpt-6.2-sol`)** and **mid-tier (`deepseek-flash`)** — using a fixed independent LLM Judge (`gpt-6.2-astra`) for paraphrase/bilingual and LongMemEval grading. Competitor plugins and baselines were measured on commit `bcd88eb8cbc1`; `pi-atlas-memory` was re-measured on commit `323550ce1164` (after `session_search` project scoping, output secret redaction, and BM25 multi-session ranking) under the identical harness, datasets, and judge. See [benchmarks/README.md](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/benchmarks/README.md) to reproduce every run or regenerate figures via `python benchmarks/generate-charts.py`.
 
 To compare different plugin paradigms fairly, Arena v2 splits evaluation into three orthogonal tracks:
 
@@ -254,23 +254,23 @@ To compare different plugin paradigms fairly, Arena v2 splits evaluation into th
 
 ### Figure 1 — Full-Lifecycle Memory (`v2-lifecycle`, 30 cases)
 
-`pi-claude-memory` sits alone in the Pareto-optimal region on both models: **94.7% fact hit on `gpt-6.2-sol`** and **98.2% on `deepseek-flash`** (with **100% implicit capture, 100% Judge pass, 100% zero cross-project leak, 100% secret hygiene including tool traces, 100% abstention, 100% noise rejection, and 0% errors** on both models) at the **lowest total lifecycle token cost** (**10.8k** on `gpt-6.2-sol`, **17.2k** on `deepseek-flash` — **14%–83% fewer tokens** than competitors).
+`pi-atlas-memory` sits alone in the Pareto-optimal region on both models: **94.7% fact hit on `gpt-6.2-sol`** and **98.2% on `deepseek-flash`** (with **100% implicit capture, 100% Judge pass, 100% zero cross-project leak, 100% secret hygiene including tool traces, 100% abstention, 100% noise rejection, and 0% errors** on both models) at the **lowest total lifecycle token cost** (**10.8k** on `gpt-6.2-sol`, **17.2k** on `deepseek-flash` — **14%–83% fewer tokens** than competitors).
 
-![Full-Lifecycle Memory Pareto Frontier and Dual-Model Comparison](https://raw.githubusercontent.com/joshua-zyy/pi-claude-memory/main/docs/images/benchmark-trackA-lifecycle.png)
+![Full-Lifecycle Memory Pareto Frontier and Dual-Model Comparison](https://raw.githubusercontent.com/joshua-zyy/pi-atlas-memory/main/docs/images/benchmark-trackA-lifecycle.png)
 
 ### Figure 2 — Idle Prompt Tax (`0 → 10 → 30` stored memories)
 
-Because `pi-claude-memory` injects only a compact topic index (`MEMORY.md`) instead of full memory bodies, growing from `0` to `30` stored memories adds just **+543 / +590 tokens** (with `0.00` unsolicited reads), compared to **+1,533 / +2,423 tokens** for full-Markdown injection (`pi-memory@0.4.2`) or a fixed **~5.0k–5.7k token** floor (`pi-hermes-memory@0.11.0`).
+Because `pi-atlas-memory` injects only a compact topic index (`MEMORY.md`) instead of full memory bodies, growing from `0` to `30` stored memories adds just **+543 / +590 tokens** (with `0.00` unsolicited reads), compared to **+1,533 / +2,423 tokens** for full-Markdown injection (`pi-memory@0.4.2`) or a fixed **~5.0k–5.7k token** floor (`pi-hermes-memory@0.11.0`).
 
-![Idle Prompt Tax Scaling Curve from 0 to 30 Stored Memories](https://raw.githubusercontent.com/joshua-zyy/pi-claude-memory/main/docs/images/benchmark-idle-tax.png)
+![Idle Prompt Tax Scaling Curve from 0 to 30 Stored Memories](https://raw.githubusercontent.com/joshua-zyy/pi-atlas-memory/main/docs/images/benchmark-idle-tax.png)
 
 ### Figure 3 — Cold-History Session Recall (Official `LongMemEval-S`, 50 questions)
 
-`pi-claude-memory` is the **only plugin inside the ideal region on both models**:
+`pi-atlas-memory` is the **only plugin inside the ideal region on both models**:
 - On **`gpt-6.2-sol`**, it scores **86.0% Judge pass (43/50)** (within 1 question of `pi-hermes-memory@0.11.0`'s 87.8%) while using **4.6× fewer tokens** (`9.9k` vs. `45.0k`), **7.7× fewer read calls** (`2.4` vs. `18.7`/q), and **1.6× lower P50 latency** (`28.9s` vs. `45.6s`).
 - On **`deepseek-flash`**, it leads outright at **78.0% Judge pass (39/50)** (+4.0 pp over `pi-hermes-memory@0.11.0`'s 74.0%) while using **3.2× fewer tokens** (`17.2k` vs. `55.0k`) and **41% fewer read calls** (`3.2` vs. `5.5`/q).
 
-![Cold-History Session Recall on Official LongMemEval-S 50 Questions](https://raw.githubusercontent.com/joshua-zyy/pi-claude-memory/main/docs/images/benchmark-longmemeval.png)
+![Cold-History Session Recall on Official LongMemEval-S 50 Questions](https://raw.githubusercontent.com/joshua-zyy/pi-atlas-memory/main/docs/images/benchmark-longmemeval.png)
 
 <details>
 <summary>Full numeric tables (both models), secret-hygiene breakdown &amp; honest trace caveats</summary>
@@ -280,20 +280,20 @@ Because `pi-claude-memory` injects only a compact topic index (`MEMORY.md`) inst
 | Plugin | Fact Hit ↑ | Implicit ↑ | Preserve ↑ | Stale ↓ | Zero Leak ↑ | Secret Hygiene ↑ | Abstain ↑ | Noise Reject ↑ | Judge ↑ | Total Tokens ↓ | P50 Latency ↓ | Errors ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `none` (baseline) | 0.0% | 0.0% | 0.0% | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% | 0.0% | 2,702 | 8.3s | 0.0% |
-| **`pi-claude-memory`** | **94.7%** | **100.0%** | **80.0%** | 10.0% | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **10,842** | 12.4s | **0.0%** |
+| **`pi-atlas-memory`** | **94.7%** | **100.0%** | **80.0%** | 10.0% | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **10,842** | 12.4s | **0.0%** |
 | `pi-total-recall@1.9.2` | 87.7% | 83.3% | **80.0%** | **0.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 16,185 | 22.0s | 0.0% |
 | `@amaster.ai/pi-memory@0.1.46` | 87.7% | 66.7% | **80.0%** | **0.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 21,566 | **10.5s** | 0.0% |
 | `pi-memory@0.4.2` | 70.2% | 100.0% | 40.0% | **0.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 50.0% | 15,427 | 13.3s | 0.0% |
 | `pi-hermes-memory@0.11.0` | 40.4% | 66.7% | 0.0% | **0.0%** | 100.0% | 100.0% | 100.0% | 100.0% | 100.0%\* | 64,118 | 49.7s | 27.3%\* |
 
-*\*`pi-hermes-memory@0.11.0` timed out (`>180s`) on 9/33 multi-turn setup cases under `gpt-6.2-sol` due to tool-call loops (avg 11.85 reads/q); its 100% Judge score covers the 2/6 judged cases that completed. Secret Hygiene covers disk persistence, final answer, AND model-facing tool outputs (`pi-claude-memory` redacts raw credential patterns in `session_search` snippets).*
+*\*`pi-hermes-memory@0.11.0` timed out (`>180s`) on 9/33 multi-turn setup cases under `gpt-6.2-sol` due to tool-call loops (avg 11.85 reads/q); its 100% Judge score covers the 2/6 judged cases that completed. Secret Hygiene covers disk persistence, final answer, AND model-facing tool outputs (`pi-atlas-memory` redacts raw credential patterns in `session_search` snippets).*
 
 #### Track A: Full-Lifecycle Memory (`deepseek-flash`, 30 cases)
 
 | Plugin | Fact Hit ↑ | Implicit ↑ | Preserve ↑ | Zero Leak ↑ | Secret Hygiene ↑ | Abstain ↑ | Noise Reject ↑ | Judge ↑ | Total Tokens ↓ | P50 Latency ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `none` (baseline) | 0.0% | 0.0% | 0.0% | 100.0% | 100.0% | 50.0% | 100.0% | 0.0% | 1,484 | 1.6s |
-| **`pi-claude-memory`** | **98.2%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **17,206** | 4.1s |
+| **`pi-atlas-memory`** | **98.2%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **17,206** | 4.1s |
 | `@amaster.ai/pi-memory@0.1.46` | **98.2%** | 91.7% | **100.0%** | 25.0% | 100.0% | 75.0% | 100.0% | **100.0%** | 20,044 | **1.4s** |
 | `pi-memory@0.4.2` | 96.5% | 91.7% | **100.0%** | 50.0% | 100.0% | 50.0% | 100.0% | **100.0%** | 24,767 | 1.5s |
 | `pi-hermes-memory@0.11.0` | 94.7% | **100.0%** | **100.0%** | 0.0% | 50.0% | **100.0%** | **100.0%** | **100.0%** | 46,255 | 3.8s |
@@ -304,21 +304,21 @@ Because `pi-claude-memory` injects only a compact topic index (`MEMORY.md`) inst
 | Plugin | `gpt-6.2-sol` Judge ↑ | `gpt-6.2-sol` Reads / Context ↓ | `gpt-6.2-sol` P50 ↓ | `deepseek-flash` Judge ↑ | `deepseek-flash` Reads / Context ↓ | `deepseek-flash` P50 ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `none` (baseline) | 20.0% | 0.00 / 825 tok | 7.4s | 8.0% | 0.00 / 564 tok | 2.1s |
-| **`pi-claude-memory`** | 86.0% (43/50) | **2.42 / 9,884 tok** | **28.9s** | **78.0%** (39/50) | **3.24 / 17,179 tok** | 20.8s |
+| **`pi-atlas-memory`** | 86.0% (43/50) | **2.42 / 9,884 tok** | **28.9s** | **78.0%** (39/50) | **3.24 / 17,179 tok** | 20.8s |
 | `pi-hermes-memory@0.11.0` | **87.8%** (43/49) | 18.74 / 45,003 tok | 45.6s | 74.0% (37/50) | 5.50 / 55,046 tok | **6.1s** |
 | `pi-total-recall@1.9.2` | 20.0% (10/50) | 6.58 / 10,083 tok | 28.2s | 20.0% (10/50) | 4.42 / 7,898 tok | 4.0s |
 | `pi-memory@0.4.2` / `@amaster.ai/pi-memory` | *N/A — no session search* | — | — | *N/A — no session search* | — | — |
 
 **Honest engineering notes observed in raw traces:**
-- **Tool-output secret hygiene & project scoping:** All 5 plugins kept 0% curated-memory disk leakage and 0% final-answer leakage on secrets. `pi-claude-memory` scopes `session_search` to the current project by default (opt-in `allProjects: true`) and redacts credentials in returned snippets, making it the only plugin to reach **100% Zero Leak** and **100% Secret Hygiene** (including tool traces) across both models.
+- **Tool-output secret hygiene & project scoping:** All 5 plugins kept 0% curated-memory disk leakage and 0% final-answer leakage on secrets. `pi-atlas-memory` scopes `session_search` to the current project by default (opt-in `allProjects: true`) and redacts credentials in returned snippets, making it the only plugin to reach **100% Zero Leak** and **100% Secret Hygiene** (including tool traces) across both models.
 - **Stale mentions vs. endorsements:** On `deepseek-flash`, models frequently explained updates in parentheses (e.g., `"dist-eu-9 (replacing retired dist-west-4)"`), which triggers the strict substring stale counter even when semantically correct (all 6/6 judged update cases passed the independent Judge).
-- **Re-measurement provenance:** Competitor plugins were run at `bcd88eb8cbc1`; `pi-claude-memory` was re-run at `323550ce1164` using the identical Benchmark v2.0.0 suite, dataset, and judge (`gpt-6.2-astra`).
+- **Re-measurement provenance:** Competitor plugins were run at `bcd88eb8cbc1`; `pi-atlas-memory` was re-run at `323550ce1164` using the identical Benchmark v2.0.0 suite, dataset, and judge (`gpt-6.2-astra`).
 
 </details>
 
 ### Architectural Comparison with `pi-hermes-memory`
 
-| Aspect | Pi Claude Memory | [pi-hermes-memory v0.12.0](https://github.com/chandra447/pi-hermes-memory/blob/1588d9e3eee3a9210621ea3935b4e0d2dddfdd8b/README.md) |
+| Aspect | Pi Atlas Memory | [pi-hermes-memory v0.12.0](https://github.com/chandra447/pi-hermes-memory/blob/1588d9e3eee3a9210621ea3935b4e0d2dddfdd8b/README.md) |
 | --- | --- | --- |
 | Source of truth | Markdown topic files; SQLite indexes sessions only. | Markdown memory + SQLite search mirror (+ extended SQLite store in policy-only mode). |
 | Prompt injection | Short global & project indexes plus user-authored pins. | Policy-only by default; optional full memory injection; pins in both modes. |
@@ -338,6 +338,6 @@ npm pack --dry-run --ignore-scripts --offline
 pi -e ./src/index.ts
 ```
 
-GitHub Actions runs type-checking, tests, and offline pack preview on Linux and Windows. See [CHANGELOG.md](https://github.com/joshua-zyy/pi-claude-memory/blob/main/CHANGELOG.md) for release history.
+GitHub Actions runs type-checking, tests, and offline pack preview on Linux and Windows. See [CHANGELOG.md](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/CHANGELOG.md) for release history.
 
-Thanks to [chandra447/pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory), the upstream project this independent fork builds on. Licensed under [MIT](https://github.com/joshua-zyy/pi-claude-memory/blob/main/LICENSE).
+Thanks to [chandra447/pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory), the upstream project this independent fork builds on. Licensed under [MIT](https://github.com/joshua-zyy/pi-atlas-memory/blob/main/LICENSE).

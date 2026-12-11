@@ -43,7 +43,7 @@ describe("sqlite-native loader", () => {
       () => loadBetterSqlite3({ requireImpl: fakeReq(() => { throw new Error("NODE_MODULE_VERSION 108"); }, () => pkgEntry), rebuild: () => ({ ok: false, detail: "npm missing" }) }),
       (err: unknown) => {
         assert.ok(err instanceof BetterSqlite3LoadError);
-        assert.match(err.message, /pi-claude-memory could not load.*npm rebuild better-sqlite3.*Homebrew/s);
+        assert.match(err.message, /pi-atlas-memory could not load.*npm rebuild better-sqlite3.*Homebrew/s);
         assert.equal(err.packageRoot, expectedRoot);
         return true;
       },

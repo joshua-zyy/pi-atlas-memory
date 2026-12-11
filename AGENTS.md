@@ -1,4 +1,4 @@
-# Pi Claude Memory
+# Pi Atlas Memory
 
 This is the independent product fork. Make product changes here, not in the upstream-maintenance checkout.
 

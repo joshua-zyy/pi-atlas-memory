@@ -7,7 +7,7 @@ import { DREAM_PENDING_ENTRY, DREAM_REVIEW_ENTRY, markDreamCheckpoint, type Drea
 import { extractTextContent } from "../store/session-parser.js";
 import type { MemoryHistory } from "../store/memory-history.js";
 
-const EVIDENCE = "pi-claude-memory-dream-evidence";
+const EVIDENCE = "pi-atlas-memory-dream-evidence";
 const TABLE = "| No. | Action | Topic | Summary and change | Evidence |";
 const ACTIONS = ["write", "patch", "delete", "pin-candidate"] as const;
 type Action = typeof ACTIONS[number];

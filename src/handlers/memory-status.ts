@@ -69,7 +69,7 @@ export async function formatMemoryStatus(cwd: string, deps: MemoryStatusDeps): P
   await deps.globalStanding.load();
   if (project) await project.standing.load();
 
-  const lines = ["Pi Claude Memory status"];
+  const lines = ["Pi Atlas Memory status"];
   const projectSkillSuffix = projectSkillCount !== undefined ? `, ${projectSkillCount}/${SKILL_LIMIT} skills` : "";
   const globalSkillSuffix = globalSkillCount !== undefined ? `, ${globalSkillCount}/${SKILL_LIMIT} skills` : "";
   lines.push(

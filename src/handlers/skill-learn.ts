@@ -269,7 +269,7 @@ export function registerSkillLearn(pi: ExtensionAPI, { globalStore, projectFor, 
         try {
           const tools = pi.getActiveTools();
           if (!tools.includes(SKILL_SAVE)) pi.setActiveTools([...tools, SKILL_SAVE]);
-          pi.sendMessage({ customType: "pi-claude-memory-skill-learn", content: prompt, display: true }, { triggerTurn: true });
+          pi.sendMessage({ customType: "pi-atlas-memory-skill-learn", content: prompt, display: true }, { triggerTurn: true });
           await ctx.waitForIdle();
           if (activeRun === run) saved = run.outcome;
         } finally { if (activeRun === run) clearRun(); }

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { projectId, repositoryRoot } from "../project.js";
 import { scanSecrets } from "./content-scanner.js";
-import { DREAM_REVIEW_ENTRY, readDreamCursor, type DreamCheckpoint } from "./dream-cursor.js";
+import { isDreamReviewEntry, readDreamCursor, type DreamCheckpoint } from "./dream-cursor.js";
 import { gitEnvironment } from "./local-git.js";
 import { extractTextContent, getSessionFiles } from "./session-parser.js";
 import { optionalFile } from "./topic-store.js";
@@ -117,7 +117,7 @@ async function scanPrefix(file: string, size: number, session: string, lastLine:
   for await (const raw of physicalLines(file, size)) {
     physical++;
     const entry = raw ? parseLine(raw) : undefined;
-    if (entry?.customType === DREAM_REVIEW_ENTRY) return undefined;
+    if (isDreamReviewEntry(entry?.customType)) return undefined;
     if (raw && !entry) { if (probeOnly) return undefined; blocked ||= physical; break; }
     const msg = entry?.type === "message" ? entry.message : undefined;
     const role = msg?.role;

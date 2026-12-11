@@ -600,7 +600,7 @@ test("bench:arena --dry-run builds independent sandbox plans without importing p
   await fs.writeFile(dataset, JSON.stringify([officialShape()]));
   await assert.rejects(resolvePlugin(path.join(root, "missing.ts")), /Pi extension not found/);
   const { stdout } = await run(process.execPath, ["--import", "tsx", "benchmarks/run-arena.ts", "--dry-run",
-    "--plugins", `none,pi-claude-memory,${extension},npm:pi-hermes-memory@0.12.0`, "--limit", "1", "--runs", "2",
+    "--plugins", `none,pi-atlas-memory,${extension},npm:pi-hermes-memory@0.12.0`, "--limit", "1", "--runs", "2",
     "--longmemeval", dataset, "--out", out], {
     cwd: REPO_ROOT, timeout: 20_000,
     env: { ...process.env, TMP: root, TEMP: root, TMPDIR: root, PI_CODING_AGENT_DIR: path.join(root, "caller-agent"),

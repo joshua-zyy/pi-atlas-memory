@@ -125,7 +125,7 @@ async function main() {
   if (jsonIdx >= 0 && (!jsonOut || jsonOut.startsWith("--"))) throw new Error("--json requires an output path.");
   const header = reportHeader("deterministic");
 
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-claude-memory-bench-"));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-atlas-memory-bench-"));
   try {
     const trackA_retrieval = await runTrackARetrieval(root);
     const trackA_privacyGate = runTrackAPrivacyGate();
@@ -143,7 +143,7 @@ async function main() {
 
     if (jsonOut) await writeJson(jsonOut, report);
 
-    console.log(`\n=== Pi Claude Memory Benchmark (${report.meta.gitSha}) ===`);
+    console.log(`\n=== Pi Atlas Memory Benchmark (${report.meta.gitSha}) ===`);
     console.log(`Track A1 Retrieval   : ${trackA_retrieval.corpusTopics} topics`);
     for (const tier of ["exact", "paraphrase", "distractor"] as const) {
       const score = trackA_retrieval[tier];

@@ -124,7 +124,7 @@ test("commit failure rolls back all batch topic files and uncommitted cursor cle
     /rolled back/,
   );
 
-  await memoryGit(f.dataRoot, "config", "--local", "user.name", "Pi Claude Memory");
+  await memoryGit(f.dataRoot, "config", "--local", "user.name", "Pi Atlas Memory");
   assert.equal(await h.head(), expectedHead);
   assert.equal(await store.read("existing"), originalRaw);
   await assert.rejects(store.read("brand-new"), /not found/);

@@ -149,7 +149,7 @@ export class AtomicLockCoordinator {
           const tokens = pendingReleases.get(queueKey) ?? new Set<string>();
           tokens.add(token);
           pendingReleases.set(queueKey, tokens);
-          console.warn(`[pi-claude-memory] Could not release lock ${key}; will retry before the next acquisition.`, err);
+          console.warn(`[pi-atlas-memory] Could not release lock ${key}; will retry before the next acquisition.`, err);
           return;
         }
         Atomics.wait(releaseSleepSignal, 0, 0, waitMs);

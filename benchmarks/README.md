@@ -47,13 +47,13 @@ Set `BENCH_API_BASE` (e.g. `http://localhost:8000/v1`), `BENCH_API_KEY`, and `BE
 
 ```bash
 # Dry-run full v2 suite with zero model calls
-npm run bench:arena -- --dry-run --suite v2 --limit all --plugins none,pi-claude-memory,npm:pi-hermes-memory@0.11.0,npm:pi-memory@0.4.2,npm:pi-total-recall@1.9.2
+npm run bench:arena -- --dry-run --suite v2 --limit all --plugins none,pi-atlas-memory,npm:pi-hermes-memory@0.11.0,npm:pi-memory@0.4.2,npm:pi-total-recall@1.9.2
 
 # Track A + Idle Prompt Tax (30 lifecycle cases + 3 idle-tax tiers, 3 repeats, 3 concurrent sandboxes, with LLM Judge)
-npm run bench:arena -- --plugins none,pi-claude-memory,npm:pi-hermes-memory@0.11.0,npm:pi-memory@0.4.2,npm:pi-total-recall@1.9.2 --suite v2-lifecycle,idle-tax --limit all --runs 3 --concurrency 3 --judge --markdown benchmarks/results/v2-lifecycle-summary.md
+npm run bench:arena -- --plugins none,pi-atlas-memory,npm:pi-hermes-memory@0.11.0,npm:pi-memory@0.4.2,npm:pi-total-recall@1.9.2 --suite v2-lifecycle,idle-tax --limit all --runs 3 --concurrency 3 --judge --markdown benchmarks/results/v2-lifecycle-summary.md
 
 # Track B: Official LongMemEval 50-question stratified sample (10 per category) with independent Judge
-npm run bench:arena -- --plugins none,pi-claude-memory,npm:pi-hermes-memory@0.11.0,npm:pi-total-recall@1.9.2 --suite longmemeval --longmemeval benchmarks/results/longmemeval_s_cleaned.json --limit 50 --runs 1 --concurrency 3 --judge --markdown benchmarks/results/v2-longmemeval-summary.md
+npm run bench:arena -- --plugins none,pi-atlas-memory,npm:pi-hermes-memory@0.11.0,npm:pi-total-recall@1.9.2 --suite longmemeval --longmemeval benchmarks/results/longmemeval_s_cleaned.json --limit 50 --runs 1 --concurrency 3 --judge --markdown benchmarks/results/v2-longmemeval-summary.md
 
 # Resume an interrupted run in-place
 npm run bench:arena -- --resume benchmarks/results/<partial>-arena.json --plugins ... --suite v2-lifecycle,idle-tax --limit all --runs 3 --concurrency 3 --judge

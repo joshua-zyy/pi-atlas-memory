@@ -292,7 +292,7 @@ export async function runProjectAutoDream(options: {
       } catch (err) {
         if (!(err instanceof GitUnavailableError)) {
           // Do not block background consolidation on transient checkout manifest errors (e.g., invalid package.json).
-          console.warn(`[pi-claude-memory] Auto-Dream skipped reference check: ${String(err)}`);
+          console.warn(`[pi-atlas-memory] Auto-Dream skipped reference check: ${String(err)}`);
         }
       }
       if (config.promoteGlobal) {
@@ -423,10 +423,10 @@ export async function runProjectAutoDream(options: {
       consecutiveFailures: 0,
     });
     try { await store.index(); }
-    catch (err) { console.warn(`[pi-claude-memory] Auto-Dream committed ${sha.slice(0, 7)} but failed to refresh project MEMORY.md: ${String(err)}`); }
+    catch (err) { console.warn(`[pi-atlas-memory] Auto-Dream committed ${sha.slice(0, 7)} but failed to refresh project MEMORY.md: ${String(err)}`); }
     if (globalFiles.length) {
       try { await globalStore.index(); }
-      catch (err) { console.warn(`[pi-claude-memory] Auto-Dream committed ${sha.slice(0, 7)} but failed to refresh global MEMORY.md: ${String(err)}`); }
+      catch (err) { console.warn(`[pi-atlas-memory] Auto-Dream committed ${sha.slice(0, 7)} but failed to refresh global MEMORY.md: ${String(err)}`); }
     }
     return {
       status: "committed",
@@ -509,12 +509,12 @@ export function registerAutoDream(
         } else if (outcome.status === "failed") {
           const hint = !activeConfig.provider && outcome.reason.startsWith("model-error:") ? " Tip: set autoDream.provider and autoDream.modelId in config.json if the current model requires foreground hooks." : "";
           const msg = `Auto-Dream failed (${outcome.reason}).${hint}`;
-          console.warn(`[pi-claude-memory] ${msg}`);
+          console.warn(`[pi-atlas-memory] ${msg}`);
           ctx.ui.notify(msg, "warning");
         } else if (outcome.status === "skipped" && outcome.reason === "backoff" && outcome.shouldNotifyBackoff && outcome.lastError) {
           ctx.ui.notify(`Auto-Dream paused in backoff (last error: ${outcome.lastError}).`, "warning");
         }
-      })().catch((err) => console.warn(`[pi-claude-memory] Auto-Dream error: ${String(err)}`));
+      })().catch((err) => console.warn(`[pi-atlas-memory] Auto-Dream error: ${String(err)}`));
     }, activeConfig ? activeConfig.startupDelayMs : (options?.onboardingDelayMs ?? DEFAULT_AUTO_DREAM_CONFIG.startupDelayMs));
     timer.unref?.();
   });

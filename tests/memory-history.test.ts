@@ -119,7 +119,7 @@ test("a failed commit reports the written file and does not let the next write a
   await assert.rejects(store.create("one", "One", "Changes survive the failed commit"), /written but not recorded in history/);
   assert.match(await store.read("one"), /Changes survive/);
   assert.equal(await head(h), before);
-  await memoryGit(f.dataRoot, "config", "--local", "user.name", "Pi Claude Memory");
+  await memoryGit(f.dataRoot, "config", "--local", "user.name", "Pi Atlas Memory");
   await assert.rejects(store.create("two", "Two", "Must not absorb staged residue"), /uncommitted changes/);
   await assert.rejects(store.read("two"), /not found/);
   assert.equal(await head(h), before);

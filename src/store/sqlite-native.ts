@@ -62,7 +62,7 @@ export function formatBetterSqlite3AbiError(opts: { originalError: unknown; pack
   const original = opts.originalError instanceof Error ? opts.originalError.message : String(opts.originalError);
   const rebuildLine = opts.rebuildAttempted ? `Automatic rebuild was attempted and failed${opts.rebuildDetail ? `: ${opts.rebuildDetail}` : "."}` : "Automatic rebuild was not attempted.";
   return [
-    "pi-claude-memory could not load the native better-sqlite3 module for this Node runtime.",
+    "pi-atlas-memory could not load the native better-sqlite3 module for this Node runtime.",
     `Runtime: Node ${process.version} (NODE_MODULE_VERSION ${process.versions.modules}) via ${process.execPath}`,
     `Module: ${opts.packageRoot ?? "(better-sqlite3 package root unknown)"}`,
     `Original error: ${original}`,

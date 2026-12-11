@@ -1,6 +1,13 @@
 # Changelog
 
-This file records changes to the Pi Claude Memory fork (derived from `pi-hermes-memory`; earlier upstream history is preserved in git history).
+This file records changes to Pi Atlas Memory (formerly `@joshua-zyy/pi-claude-memory`, forked from `pi-hermes-memory`; earlier upstream history is preserved in git history).
+
+## [1.5.0]
+
+### Changed
+
+- Renamed the package and repository from `@joshua-zyy/pi-claude-memory` (`Pi Claude Memory`) to model-agnostic **`pi-atlas-memory`** (`Pi Atlas Memory`).
+- New installs store data under `$PI_CODING_AGENT_DIR/pi-atlas-memory/`; existing installations with `$PI_CODING_AGENT_DIR/pi-claude-memory/` are automatically preserved without moving files, and Dream session filtering recognizes both `pi-atlas-memory-dream-review` and legacy `pi-claude-memory-dream-review` entries.
 
 ## [1.4.2]
 

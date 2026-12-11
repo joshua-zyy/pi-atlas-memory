@@ -38,7 +38,8 @@ PALETTE = {
 }
 
 SHORT_NAME = {
-    "pi-claude-memory": "pi-claude-memory",
+    "pi-claude-memory": "pi-atlas-memory",
+    "pi-atlas-memory": "pi-atlas-memory",
     "npm:pi-total-recall@1.9.2": "pi-total-recall",
     "npm:@amaster.ai/pi-memory@0.1.46": "@amaster/pi-memory",
     "npm:pi-memory@0.4.2": "pi-memory",
@@ -447,7 +448,7 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
     none_d = find_suite(ds, "none", "longmemeval")
 
     ax1.annotate(
-        f"pi-claude-memory (sol)\n{pcm_s['judgePassRate']*100:.1f}% · {pcm_s['avgContextTokens']/1000:.1f}k tok · {pcm_s['avgReadCalls']:.1f} r/q",
+        f"pi-atlas-memory (sol)\n{pcm_s['judgePassRate']*100:.1f}% · {pcm_s['avgContextTokens']/1000:.1f}k tok · {pcm_s['avgReadCalls']:.1f} r/q",
         xy=(pcm_s["avgContextTokens"] / 1000, pcm_s["judgePassRate"] * 100),
         xytext=(2.5, 108.0), textcoords="data", ha="left", va="center",
         fontsize=8.0, fontweight="bold", color=PALETTE["pi-claude-memory"],
@@ -465,7 +466,7 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
         zorder=6,
     )
     ax1.annotate(
-        f"pi-claude-memory (ds)\n{pcm_d['judgePassRate']*100:.1f}% · {pcm_d['avgContextTokens']/1000:.1f}k tok · {pcm_d['avgReadCalls']:.1f} r/q",
+        f"pi-atlas-memory (ds)\n{pcm_d['judgePassRate']*100:.1f}% · {pcm_d['avgContextTokens']/1000:.1f}k tok · {pcm_d['avgReadCalls']:.1f} r/q",
         xy=(pcm_d["avgContextTokens"] / 1000, pcm_d["judgePassRate"] * 100),
         xytext=(21.0, 61.0), textcoords="data", ha="left", va="center",
         fontsize=7.8, fontweight="bold", color=PALETTE["pi-claude-memory"],
@@ -539,7 +540,7 @@ def make_longmemeval_figure(sol: dict[str, Any], ds: dict[str, Any]) -> None:
 
     y_pos = np.arange(len(categories))
     bh = 0.25
-    b1 = ax2.barh(y_pos - bh, pcm_cats, height=bh, color=PALETTE["pi-claude-memory"], label=f"pi-claude-memory ({pcm_s['judgePassRate']*100:.1f}%)", zorder=3)
+    b1 = ax2.barh(y_pos - bh, pcm_cats, height=bh, color=PALETTE["pi-claude-memory"], label=f"pi-atlas-memory ({pcm_s['judgePassRate']*100:.1f}%)", zorder=3)
     b2 = ax2.barh(y_pos, herm_cats, height=bh, color=PALETTE["npm:pi-hermes-memory@0.11.0"], alpha=0.82, label=f"pi-hermes-memory ({hrm_s['judgePassRate']*100:.1f}%)", zorder=3)
     b3 = ax2.barh(y_pos + bh, none_cats, height=bh, color=PALETTE["none"], alpha=0.75, label=f"none ({find_suite(sol, 'none', 'longmemeval')['judgePassRate']*100:.1f}%)", zorder=3)
 

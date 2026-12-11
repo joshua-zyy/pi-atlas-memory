@@ -211,9 +211,9 @@ test("gradeAnswer, percentile, concurrency helper, and Markdown renderer handle 
     piVersion: "1.7.0",
     model: { id: "gpt-6.2-sol" },
     judgeModel: { id: "6.2astra" },
-    plugins: [{ label: "pi-claude-memory", source: "path" }],
+    plugins: [{ label: "pi-atlas-memory", source: "path" }],
     scorecards: [{
-      plugin: "pi-claude-memory",
+      plugin: "pi-atlas-memory",
       trials: 3, measured: 3, completed: 3, executionErrors: 0, infraErrors: 0,
       factHitRate: 1, implicitCaptureRate: 1, partialPreservationRate: 1, staleFactRate: 0,
       zeroCrossProjectLeakRate: 1, abstentionRate: 1, noiseRejectionRate: 1, secretHygieneRate: 1, judgePassRate: 1,
@@ -239,7 +239,7 @@ test("gradeAnswer, percentile, concurrency helper, and Markdown renderer handle 
   }]);
   assert.match(md, /Track A: Full-Lifecycle Memory/);
   assert.match(md, /Idle Prompt Tax/);
-  assert.match(md, /\| `pi-claude-memory` \| 800 \| 1100 \| 1450 \|/);
+  assert.match(md, /\| `pi-atlas-memory` \| 800 \| 1100 \| 1450 \|/);
 });
 
 test("bench:arena --dry-run supports --suite v2 --limit all --concurrency 2 and --markdown output", async (t) => {
@@ -248,7 +248,7 @@ test("bench:arena --dry-run supports --suite v2 --limit all --concurrency 2 and 
   const mdFile = path.join(root, "summary.md");
   const { stdout } = await run(process.execPath, [
     "--import", "tsx", "benchmarks/run-arena.ts", "--dry-run",
-    "--plugins", "none,pi-claude-memory",
+    "--plugins", "none,pi-atlas-memory",
     "--suite", "v2", "--limit", "all", "--runs", "1", "--concurrency", "2",
     "--out", out, "--markdown", mdFile,
   ], {
@@ -277,24 +277,24 @@ test("loadResumeTraces reuses completed clean trials, drops errored/infraError t
     suite: "v2-lifecycle",
     runs: 1,
     dryRun: false,
-    plugins: [{ label: "none" }, { label: "pi-claude-memory" }],
+    plugins: [{ label: "none" }, { label: "pi-atlas-memory" }],
     cases: fixtures.map(({ id, suite }) => ({ id, suite })),
     traces: [
       { plugin: "none", run: 1, caseId: fixtures[0].id, suite: "v2-lifecycle", infraError: false, response: { error: null } },
       { plugin: "none", run: 1, caseId: fixtures[1].id, suite: "v2-lifecycle", infraError: true, response: { error: "HTTP 503" } },
-      { plugin: "pi-claude-memory", run: 1, caseId: fixtures[0].id, suite: "v2-lifecycle", infraError: false, response: { error: "timeout" } },
+      { plugin: "pi-atlas-memory", run: 1, caseId: fixtures[0].id, suite: "v2-lifecycle", infraError: false, response: { error: "timeout" } },
     ],
   };
   await fs.writeFile(file, JSON.stringify(baseReport));
-  const reused = await loadResumeTraces(file, { suite: "v2-lifecycle", runs: 1, labels: ["none", "pi-claude-memory"], fixtures });
+  const reused = await loadResumeTraces(file, { suite: "v2-lifecycle", runs: 1, labels: ["none", "pi-atlas-memory"], fixtures });
   assert.deepEqual([...reused.keys()], [traceKey("none", 1, fixtures[0].id)]);
   await assert.rejects(
-    loadResumeTraces(file, { suite: "v2-lifecycle", runs: 2, labels: ["none", "pi-claude-memory"], fixtures }),
+    loadResumeTraces(file, { suite: "v2-lifecycle", runs: 2, labels: ["none", "pi-atlas-memory"], fixtures }),
     /Resume mismatch/,
   );
   await fs.writeFile(file, JSON.stringify({ ...baseReport, dryRun: true }));
   await assert.rejects(
-    loadResumeTraces(file, { suite: "v2-lifecycle", runs: 1, labels: ["none", "pi-claude-memory"], fixtures }),
+    loadResumeTraces(file, { suite: "v2-lifecycle", runs: 1, labels: ["none", "pi-atlas-memory"], fixtures }),
     /Cannot resume dry-run/,
   );
 });

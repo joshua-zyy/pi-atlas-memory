@@ -155,7 +155,7 @@ test("MemoryHistory commits and rolls back ordinary skill updates without deleti
   await assert.rejects(fs.access(journalFile), { code: "ENOENT" });
   await assert.rejects(fs.access(path.join(created.dir, "assets", "new")), { code: "ENOENT" });
 
-  await memoryGit(dataRoot, "config", "--local", "user.name", "Pi Claude Memory");
+  await memoryGit(dataRoot, "config", "--local", "user.name", "Pi Atlas Memory");
   const updated = await store.save(update);
   assert.deepEqual(updated.attachments, ["assets/new/item.txt"]);
   assert.equal(await fs.readFile(keep, "utf8"), "unmanaged");
