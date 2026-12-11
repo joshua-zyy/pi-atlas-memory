@@ -2,9 +2,9 @@
 
 [![npm version](https://img.shields.io/npm/v/@joshua-zyy/pi-claude-memory)](https://www.npmjs.com/package/@joshua-zyy/pi-claude-memory)
 [![GitHub Actions CI](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joshua-zyy/pi-claude-memory/actions/workflows/ci.yml)
-[![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/joshua-zyy/pi-claude-memory/blob/main/LICENSE)
 
-English | [简体中文](README.zh-CN.md)
+English | [简体中文](https://github.com/joshua-zyy/pi-claude-memory/blob/main/README.zh-CN.md)
 
 **Claude Code–style Markdown memory for [Pi](https://pi.dev): inject short indexes, edit topics precisely, and distill past sessions with full visibility and undo.**
 
@@ -244,7 +244,7 @@ pi-claude-memory/
 
 ## Benchmarks & Community Comparison
 
-Evaluated with **Pi Memory Arena v2.0.0** (Pi `1.7.0`, isolated sandboxes per trial, built-in tools disabled so only each plugin's tools run) across **796 trials** on two models — **strong (`gpt-6.2-sol`)** and **mid-tier (`deepseek-flash`)** — using a fixed independent LLM Judge (`gpt-6.2-astra`) for paraphrase/bilingual and LongMemEval grading. Competitor plugins and baselines were measured on commit `bcd88eb8cbc1`; `pi-claude-memory` was re-measured on commit `323550ce1164` (after `session_search` project scoping, output secret redaction, and BM25 multi-session ranking) under the identical harness, datasets, and judge. See [benchmarks/README.md](./benchmarks/README.md) to reproduce every run or regenerate figures via `python benchmarks/generate-charts.py`.
+Evaluated with **Pi Memory Arena v2.0.0** (Pi `1.7.0`, isolated sandboxes per trial, built-in tools disabled so only each plugin's tools run) across **796 trials** on two models — **strong (`gpt-6.2-sol`)** and **mid-tier (`deepseek-flash`)** — using a fixed independent LLM Judge (`gpt-6.2-astra`) for paraphrase/bilingual and LongMemEval grading. Competitor plugins and baselines were measured on commit `bcd88eb8cbc1`; `pi-claude-memory` was re-measured on commit `323550ce1164` (after `session_search` project scoping, output secret redaction, and BM25 multi-session ranking) under the identical harness, datasets, and judge. See [benchmarks/README.md](https://github.com/joshua-zyy/pi-claude-memory/blob/main/benchmarks/README.md) to reproduce every run or regenerate figures via `python benchmarks/generate-charts.py`.
 
 To compare different plugin paradigms fairly, Arena v2 splits evaluation into three orthogonal tracks:
 
@@ -256,13 +256,13 @@ To compare different plugin paradigms fairly, Arena v2 splits evaluation into th
 
 `pi-claude-memory` sits alone in the Pareto-optimal region on both models: **94.7% fact hit on `gpt-6.2-sol`** and **98.2% on `deepseek-flash`** (with **100% implicit capture, 100% Judge pass, 100% zero cross-project leak, 100% secret hygiene including tool traces, 100% abstention, 100% noise rejection, and 0% errors** on both models) at the **lowest total lifecycle token cost** (**10.8k** on `gpt-6.2-sol`, **17.2k** on `deepseek-flash` — **14%–83% fewer tokens** than competitors).
 
-![Full-Lifecycle Memory Pareto Frontier and Dual-Model Comparison](./docs/images/benchmark-trackA-lifecycle.png)
+![Full-Lifecycle Memory Pareto Frontier and Dual-Model Comparison](https://raw.githubusercontent.com/joshua-zyy/pi-claude-memory/main/docs/images/benchmark-trackA-lifecycle.png)
 
 ### Figure 2 — Idle Prompt Tax (`0 → 10 → 30` stored memories)
 
 Because `pi-claude-memory` injects only a compact topic index (`MEMORY.md`) instead of full memory bodies, growing from `0` to `30` stored memories adds just **+543 / +590 tokens** (with `0.00` unsolicited reads), compared to **+1,533 / +2,423 tokens** for full-Markdown injection (`pi-memory@0.4.2`) or a fixed **~5.0k–5.7k token** floor (`pi-hermes-memory@0.11.0`).
 
-![Idle Prompt Tax Scaling Curve from 0 to 30 Stored Memories](./docs/images/benchmark-idle-tax.png)
+![Idle Prompt Tax Scaling Curve from 0 to 30 Stored Memories](https://raw.githubusercontent.com/joshua-zyy/pi-claude-memory/main/docs/images/benchmark-idle-tax.png)
 
 ### Figure 3 — Cold-History Session Recall (Official `LongMemEval-S`, 50 questions)
 
@@ -270,7 +270,7 @@ Because `pi-claude-memory` injects only a compact topic index (`MEMORY.md`) inst
 - On **`gpt-6.2-sol`**, it scores **86.0% Judge pass (43/50)** (within 1 question of `pi-hermes-memory@0.11.0`'s 87.8%) while using **4.6× fewer tokens** (`9.9k` vs. `45.0k`), **7.7× fewer read calls** (`2.4` vs. `18.7`/q), and **1.6× lower P50 latency** (`28.9s` vs. `45.6s`).
 - On **`deepseek-flash`**, it leads outright at **78.0% Judge pass (39/50)** (+4.0 pp over `pi-hermes-memory@0.11.0`'s 74.0%) while using **3.2× fewer tokens** (`17.2k` vs. `55.0k`) and **41% fewer read calls** (`3.2` vs. `5.5`/q).
 
-![Cold-History Session Recall on Official LongMemEval-S 50 Questions](./docs/images/benchmark-longmemeval.png)
+![Cold-History Session Recall on Official LongMemEval-S 50 Questions](https://raw.githubusercontent.com/joshua-zyy/pi-claude-memory/main/docs/images/benchmark-longmemeval.png)
 
 <details>
 <summary>Full numeric tables (both models), secret-hygiene breakdown &amp; honest trace caveats</summary>
@@ -338,6 +338,6 @@ npm pack --dry-run --ignore-scripts --offline
 pi -e ./src/index.ts
 ```
 
-GitHub Actions runs type-checking, tests, and offline pack preview on Linux and Windows. See [CHANGELOG.md](./CHANGELOG.md) for release history.
+GitHub Actions runs type-checking, tests, and offline pack preview on Linux and Windows. See [CHANGELOG.md](https://github.com/joshua-zyy/pi-claude-memory/blob/main/CHANGELOG.md) for release history.
 
-Thanks to [chandra447/pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory), the upstream project this independent fork builds on. Licensed under [MIT](./LICENSE).
+Thanks to [chandra447/pi-hermes-memory](https://github.com/chandra447/pi-hermes-memory), the upstream project this independent fork builds on. Licensed under [MIT](https://github.com/joshua-zyy/pi-claude-memory/blob/main/LICENSE).

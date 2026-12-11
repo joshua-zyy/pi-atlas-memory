@@ -2,6 +2,21 @@
 
 This file records changes to the Pi Claude Memory fork (derived from `pi-hermes-memory`; earlier upstream history is preserved in git history).
 
+## [1.4.2]
+
+### Added
+
+- `/memory-learn` workflow to distill verified multi-step workflows into native Pi Agent Skills (`SKILL.md` with optional `scripts/`, `references/`, and `assets/`), with interactive Project/Global scope and progressive/manual trigger selection, deterministic global privacy gating, atomic local Git undo history, and instant reload (`skill_save` stays inactive outside `/memory-learn` turns).
+- Pi Memory Arena v2.0 benchmark suite (`v2-lifecycle` 30-case suite with 50-session engineering haystack, `idle-tax` scaling probes, independent LLM Judge, concurrency/resume checkpoints, and chart generation in `benchmarks/generate-charts.py`).
+
+### Fixed
+
+- Scoped `session_search` to the current project (or canonical Git repository root for subdirectories) by default with explicit `allProjects: true` opt-in for cross-project lookup, preventing foreign-project session snippets from entering model tool traces on mid-tier models.
+- Added output-layer credential redaction (`redactSecrets`) in `session_search` and `credential_uri` detection in `content-scanner`, masking API keys, GitHub PATs, Bearer tokens, PEM private keys, inline password/secret/token assignments, and credentialed database URIs while preserving bare environment variable names and ordinary URLs.
+- Switched `session_search` FTS5 ordering from pure recency to BM25 relevance (`bm25(message_fts) ASC, m.timestamp DESC`) with partial-AND top-up and per-session result diversity (two-pass max-2-per-session primary selection), dramatically improving multi-session recall and cutting redundant search calls.
+- Batched `indexChangedSessions` inside a single SQLite transaction and raised startup `SESSION_BACKFILL_MAX_FILES` from `50` to `200` so large cold session histories index faster without silently truncating older sessions.
+- Switched README benchmark figure and repository links to absolute GitHub URLs so images render reliably on npmjs.com without bloating the published tarball, and split Arena v2 tests into `tests/benchmarks/arena-v2.test.ts` to eliminate Windows CI single-file timeout flakes.
+
 ## [1.4.1]
 
 ### Fixed
